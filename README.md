@@ -13,6 +13,10 @@ ANSWER    Call [[PERSON_615]] of [[COMPANY_292]] back on Thursday
 THE USER  Call Giulia of Gelateria Bianchi back on Thursday
 ```
 
+## The problem
+
+LLM-based applications send notes and documents to external services, and with them the personal data they contain. Masking the text on every request is slow, since a model must read it each time, and it cannot be checked in advance: what goes out is known only after it has gone.
+
 ## Goals
 
 - No personal data reaches the external service in plain text: neither direct data (names, emails, phone numbers) nor indirect data (addresses, websites).
