@@ -1,152 +1,156 @@
 # PII Twin
 
-**Un pattern architetturale per mascherare i dati personali nelle applicazioni basate su LLM.**
+**An architectural pattern to mask personal data in LLM-based applications.**
 
-Ogni nota o documento del progetto ha un **gemello protetto**, creato quando il testo entra o cambia. Verso il servizio esterno (un modello AI, un servizio di traduzione, riassunto o ricerca) esce solo il gemello. L'utente legge sempre i nomi veri.
+Every note or document in a project has a **protected twin**, created when the text comes in or changes. Only the twin goes out to the external service (an AI model, a translation, summary or search service). The user always reads the real names.
 
 ```
-NOTA      Chiamata Mario Rossi di Gelateria Bianchi, Via Roma 12. Richiamare Giulia: giulia@bianchi.example
-GEMELLO   Chiamata [[PERSONA_14]] di [[AZIENDA_292]], [INDIRIZZO]. Richiamare [[PERSONA_615]]: [EMAIL]
+NOTE      Call with Mario Rossi of Gelateria Bianchi, Via Roma 12. Call Giulia back: giulia@bianchi.example
+TWIN      Call with [[PERSON_14]] of [[COMPANY_292]], [ADDRESS]. Call [[PERSON_615]] back: [EMAIL]
 
-DOMANDA   Quando richiamo Giulia?          →  esce: Quando richiamo [[PERSONA_615]]?
-RISPOSTA  Richiama [[PERSONA_615]] di [[AZIENDA_292]] giovedì
-L'UTENTE  Richiama Giulia di Gelateria Bianchi giovedì
+QUESTION  When do I call Giulia back?      →  sent: When do I call [[PERSON_615]] back?
+ANSWER    Call [[PERSON_615]] of [[COMPANY_292]] back on Thursday
+THE USER  Call Giulia of Gelateria Bianchi back on Thursday
 ```
 
-## Obiettivi
+## The problem
 
-- Nessun dato personale arriva in chiaro al servizio esterno: né i dati diretti (nomi, email, telefoni) né quelli indiretti (indirizzi, siti web).
-- Le risposte all'utente mostrano i nomi veri.
-- L'analisi avviene sul server, una volta sola per ogni testo, non a ogni domanda.
-- Quello che uscirà si può controllare e misurare in anticipo su tutto l'archivio.
+LLM-based applications send notes and documents to external services, and with them the personal data they contain. Masking the text on every request is slow, since a model must read it each time, and it cannot be checked in advance: what goes out is known only after it has gone.
 
-## Come funziona
+## Goals
 
-![La coppia protetta](docs/flowchart.png)
+- No personal data reaches the external service in plain text: neither direct data (names, emails, phone numbers) nor indirect data (addresses, websites).
+- Answers to the user show the real names.
+- Analysis runs on the server, once per text, not on every question.
+- What will go out can be checked and measured in advance across the whole archive.
 
-<sub>Versione modificabile: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net o estensione draw.io di VS Code).</sub>
+## How it works
 
-1. **Ingresso.** Regole fisse, dizionario dei nomi conosciuti e Presidio analizzano il testo e creano il gemello.
-2. **Aggiornamento.** Se cambia la configurazione, un job in background rigenera le coppie vecchie.
-3. **Domanda.** Si cercano le note sugli originali, ma si prendono i gemelli; anche la domanda viene protetta.
-4. **Controllo finale.** Regole e dizionario ripassano sul prompt intero, in pochi millisecondi.
-5. **Invio.** Un'unica uscita accetta solo testo protetto.
-6. **Ritorno.** I codici nella risposta tornano nomi veri.
+![The protected pair](docs/flowchart.png)
 
-## Anonimizzare o pseudonimizzare
+<sub>Editable version: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net or the draw.io extension for VS Code).</sub>
 
-| Dati | Trattamento | Esempio |
+1. **Intake.** Fixed rules, the dictionary of known names and the recognizer analyze the text and create the twin.
+2. **Refresh.** If the configuration changes, a background job regenerates the old pairs.
+3. **Question.** Notes are searched on the originals, but their twins are taken; the question is protected too.
+4. **Final check.** Rules and dictionary go over the whole prompt again, in a few milliseconds.
+5. **Send.** A single exit accepts only protected text.
+6. **Return.** Codes in the answer turn back into real names.
+
+## Anonymize or pseudonymize
+
+| Data | Treatment | Example |
 |---|---|---|
-| Email, telefoni, codici fiscali, partite IVA, IBAN, indirizzi e CAP | **Anonimizzati**: etichetta senza codice, non tornano | `[EMAIL]`, `[INDIRIZZO]` |
-| Persone, aziende, siti web | **Pseudonimizzati**: codice stabile e reversibile | `[[PERSONA_615]]` → Giulia |
-| Recapiti nei campi dedicati (rubrica, scheda cliente) | **Esclusi**: non entrano nei testi che escono | — |
-| Città | Restano in chiaro: sono un'area, non identificano | `[INDIRIZZO], Bergamo` |
+| Emails, phone numbers, tax codes, VAT numbers, IBANs, addresses and postcodes | **Anonymized**: label without a code, never restored | `[EMAIL]`, `[ADDRESS]` |
+| People, companies, websites | **Pseudonymized**: stable, reversible code | `[[PERSON_615]]` → Giulia |
+| Contacts in dedicated fields (address book, customer record) | **Excluded**: they never enter the texts that go out | — |
+| Cities | Stay in plain text: an area, not an identifier | `[ADDRESS], Bergamo` |
 
-## Le cinque regole
+## The five rules
 
-| Regola | Cosa significa |
+| Rule | Meaning |
 |---|---|
-| **Coppia** | Accanto all'originale si salvano testo protetto, dati trovati (tipo, codice, fiducia), hash dell'originale e versioni. |
-| **Hash** | Se l'originale cambia, il testo non esce finché la coppia non è rifatta. |
-| **Versione** | Se cambia la configurazione (modello, soglie, parole da non coprire), le coppie vecchie si rigenerano. |
-| **Fail-closed** | Se la protezione non riesce, non esce nulla. |
-| **Controllo finale** | Prima dell'invio regole e dizionario ripassano il testo intero: coprono i nomi ricordati dopo. |
+| **Pair** | Next to the original are stored the protected text, the findings (type, code, confidence), the hash of the original and the versions. |
+| **Hash** | If the original changes, the text does not go out until the pair is rebuilt. |
+| **Version** | If the configuration changes (models, thresholds, allow list), old pairs are regenerated. |
+| **Fail-closed** | If protection fails, nothing goes out. |
+| **Final check** | Before sending, rules and dictionary go over the whole text again: they cover names remembered later. |
 
-## Componenti
+## Components
 
-| Componente | Dove | Cosa fa |
+| Component | Where | What it does |
 |---|---|---|
-| Presidio Analyzer | Container Docker, raggiungibile solo dal server | Trova posizione, tipo e fiducia dei dati personali |
-| Modello NER italiano | Dentro Presidio | Riconosce persone, luoghi e aziende dal contesto |
-| Tabella dei codici | Database del progetto | Stesso valore, stesso codice. Non esce mai |
-| Archivio delle coppie | Database del progetto | Testo protetto, dati trovati, hash, versioni |
-| Job delle coppie | Background | Protegge i testi nuovi o cambiati, rigenera i vecchi |
-| Unica uscita | Libreria | Controllo finale, invio, ritorno ai nomi |
+| Recognizer service | Docker container, reachable only from the server | Finds position, type and confidence of personal data |
+| NER models | Plugged into the recognizer by configuration | Recognize people, places and companies from context |
+| Code table | Project database | Same value, same code. Never leaves the project |
+| Pair store | Project database | Protected text, findings, hash, versions |
+| Pair job | Background | Protects new or changed texts, regenerates old ones |
+| Single exit | Library | Final check, send, return to real names |
 
-Di Presidio si usa solo l'**Analyzer**: sostituzione e ritorno restano alla tabella dei codici, che ricorda i codici nel tempo e li mantiene leggibili per il servizio esterno.
+The reference recognizer is built on **Presidio Analyzer**. Replacement and return stay with the code table, which remembers codes over time and keeps them readable for the external service.
 
-## Modelli NER
+## Recognizer models
 
-| | A · rizzo-pii | B · Italian_NER_XXL_v2 |
-|---|---|---|
-| Licenza | MIT | Apache 2.0 |
-| Punto di forza | Indirizzi e recapiti, note lunghe intere | Nomi di persone e aziende, siti, brand |
-| Testo letto in un colpo | circa 8.000 token | 512 token (finestre sovrapposte) |
-| Peso | 1,2 GB | 0,44 GB |
+The pattern provides the structure: recognizer, code table and pair store. NER models are plugged into the recognizer through configuration: a project can use one or several.
 
-### Configurazione consigliata: A + B nomi, soglia 0,5
+### Multiple models
 
-I due modelli lavorano insieme dentro Presidio e un dato è coperto se lo trova almeno uno dei due.
-
-| Scelta | Perché |
+| Option | Meaning |
 |---|---|
-| **A su tutti i tipi di dato** | Trova da solo il 100% di indirizzi e recapiti e legge le note lunghe senza spezzarle. |
-| **B solo su persone e aziende** | Trova più nomi di A (aziende 87,8% contro 78,4%), ma usato sugli indirizzi ingloba la città nell'indirizzo (108 casi su 214). Limitato ai nomi, succede in 11 casi. |
-| **Soglia 0,5** | Alzarla toglie qualche falso allarme ma fa perdere più dati. |
+| **Any model** | Any token-classification NER model can be added, declared by name, revision and the entity types it covers. |
+| **Side by side** | All models analyze the same text; a piece of data is covered if at least one of them finds it. |
+| **Entity types per model** | Each model can be limited to some types, e.g. one model on all types and extra models only on people and companies, the hardest data to find. |
+| **Long texts** | Texts longer than a model's window are split into overlapping windows, so a name cut at the edge is found whole in the next one. |
 
-Il costo è il doppio del tempo e della memoria, ma si paga una volta sola, quando il testo entra.
+Each extra model finds more data but costs time and memory, paid only once, when the text comes in. The service downloads the models when it starts. Choose models whose licence fits your project.
 
-> Il modello italiano predefinito di Presidio (spaCy `it_core_news`) ha licenza non commerciale: va sostituito con uno dei due.
+### Confidence threshold
 
-## Risultati della prova
+Every finding comes with a confidence between 0 and 1, given by the model that found it.
 
-Configurazione consigliata, su 360 testi realistici con 1.463 dati segnati a mano:
-
-| Criterio | Obiettivo | Misurato |
-|---|---|---|
-| Nomi protetti | ≥ 95% | **95,5%** (884 su 926) |
-| Recapiti, indirizzi e CAP | ≥ 98% | **100%** (195 su 195) |
-| Siti web in chiaro | circa zero | **0** su 128 |
-| Parole sbagliate nel dizionario | circa zero | **0** |
-| Ritardo su ogni domanda | ≤ 1 s | **0,1–0,5 s** per modello |
-| Prima protezione dell'archivio | in background | circa **25 min** ogni 1.000 note |
-
-## Regole di dettaglio
-
-- **Regole fisse.** Riconoscono i dati con una forma precisa: email, telefoni, codici fiscali, partite IVA, IBAN, indirizzi, siti. Sono veloci e precise, ma non vedono i nomi: per questo servono dizionario e Presidio.
-- **Dizionario.** È l'elenco dei nomi già conosciuti, nato dall'anagrafica di clienti e fornitori e arricchito dai nomi che i modelli trovano con certezza. Copre un nome anche dove il modello non lo riconosce, e senza Presidio: per questo regge il controllo finale e il modo prudente. Nella prova, senza dizionario la configurazione consigliata copre l'81% dei nomi, con il dizionario il 95,5%.
-- **Due soglie.** Con fiducia ≥ 0,5 il dato si copre; un nome entra nel dizionario solo se A e B sono d'accordo con fiducia ≥ 0,8.
-- **Aziende.** Il dizionario registra anche il nome senza forma societaria: «Gelateria Bianchi Srl» → «Gelateria Bianchi».
-- **Nomi brevi.** Un nome di una sola parola («Rosa», «Aurora») si riconosce solo con la maiuscola.
-- **Parole da non coprire.** Il progetto fornisce l'elenco (marchio, prodotti, categorie); fa parte della versione.
-- **Presidio spento.** Le note nuove attendono; la domanda passa in modo prudente: nomi conosciuti con il loro codice, il resto `[NOME]`.
-- **Codici deformati.** `[[PERSONA 14]]`, `[PERSONA_14]`, `[[persona_14]]` tornano «Mario Rossi»; un codice inesistente resta com'è.
-
-## Sicurezza della tabella dei codici
-
-- **Cifratura a riposo** (AES-256-GCM) dei valori, con impronta HMAC per ritrovare i codici esistenti.
-- **Chiave** in una variabile d'ambiente del server, mai nel database o nei backup.
-- **Log** solo in numeri («2 persone, 1 email») e impronta del testo, mai i valori.
-- **Nessuna esportazione**: Presidio ascolta solo dentro il server.
-
-## Interfacce
-
-| Interfaccia | Cosa deve fare |
+| Threshold | Effect |
 |---|---|
-| `Recognizer` | `analyze(text)` → dati trovati (inizio, fine, tipo, fiducia); ha una `version` |
-| `CodeStore` | `codeFor(type, value, remember)`, `valueOf(code)`, `dictionary()`; ha una `version` |
+| **Cover: ≥ 0.5** | The data is replaced in the twin. 0.5 is a starting point to tune on your own texts: raising it removes false alarms but loses more data, lowering it covers more but also harmless words. |
+| **Remember: ≥ 0.8** | A name enters the dictionary only if all the models covering its type agree with high confidence, never on the word of a single model: its mistake would spread to every text. With only one model, the dictionary grows from the registry alone. |
+
+## Test targets
+
+Before turning it on, each project measures coverage on its own texts, with data annotated by hand, and checks these targets:
+
+| Criterion | Target |
+|---|---|
+| Names protected | ≥ 95% |
+| Contacts, addresses and postcodes | ≥ 98% |
+| Websites in plain text | about zero |
+| Wrong words in the dictionary | about zero |
+| Delay on each question | ≤ 1 s |
+| First protection of the archive | in background |
+
+## Detailed rules
+
+- **Fixed rules.** They recognize data with a precise shape: emails, phone numbers, tax codes, VAT numbers, IBANs, addresses, websites. Fast and precise, but blind to names: that is why the dictionary and the recognizer are needed.
+- **Dictionary.** The list of names already known, built from the customer and supplier registry and enriched with the names the models find with certainty. It covers a name even where the model misses it, and without the recognizer: this is what makes the final check and the cautious mode work.
+- **Companies.** The dictionary also stores the name without the legal form: "Gelateria Bianchi Srl" → "Gelateria Bianchi".
+- **Short names.** A one-word name ("Rosa", "Aurora") is recognized only when capitalized.
+- **Allow list.** The project provides the words never to cover (brand, products, categories); it is part of the version.
+- **Recognizer down.** New notes wait; the question goes through in cautious mode: known names with their code, everything else `[NAME]`.
+- **Malformed codes.** `[[PERSON 14]]`, `[PERSON_14]`, `[[person_14]]` turn back into "Mario Rossi"; a code that does not exist stays as it is.
+
+## Code table security
+
+- **Encryption at rest** (AES-256-GCM) of the values, with an HMAC fingerprint to find existing codes.
+- **Key** in a server environment variable, never in the database or in backups.
+- **Logs** only in numbers ("2 people, 1 email") and a text fingerprint, never the values.
+- **No export**: the recognizer listens only inside the server.
+
+## Interfaces
+
+| Interface | What it must do |
+|---|---|
+| `Recognizer` | `analyze(text)` → findings (start, end, type, confidence); has a `version` |
+| `CodeStore` | `codeFor(type, value, remember)`, `valueOf(code)`, `dictionary()`; has a `version` |
 | `PairStore` | `get(id)`, `put(pair)`, `stale(version)` |
-| `Pair` | id, hash dell'originale, testo protetto, dati trovati, versioni, data |
-| `Gate` | `send(text: Protected)` con controllo finale; `reveal(answer)` rimette i valori |
-| `Provider` | Collegamento al servizio esterno; riceve solo testo `Protected` |
+| `Pair` | id, hash of the original, protected text, findings, versions, date |
+| `Gate` | `send(text: Protected)` with the final check; `reveal(answer)` puts the values back |
+| `Provider` | Connection to the external service; receives only `Protected` text |
 
-## Come lo adotta un progetto
+## How a project adopts it
 
-1. Avvia Presidio con la configurazione scelta.
-2. Crea la coppia per ogni nota o documento nuovo o modificato.
-3. Fornisce l'anagrafica dei nomi conosciuti e l'elenco delle parole da non coprire.
-4. Sostituisce le chiamate dirette al servizio esterno con il `Gate`.
-5. Misura la copertura sui propri testi prima di attivarlo.
+1. Starts the recognizer with the chosen models and configuration.
+2. Creates the pair for every new or changed note or document.
+3. Provides the registry of known names and the allow list.
+4. Replaces direct calls to the external service with the `Gate`.
+5. Measures coverage on its own texts before turning it on.
 
-## Cosa garantisce e cosa no
+## What it guarantees and what it does not
 
-| Garantisce | Non garantisce |
+| Guarantees | Does not guarantee |
 |---|---|
-| Nessun testo esce senza passare dall'unica uscita | Che il riconoscitore trovi il 100% dei dati: la copertura si misura |
-| Esce solo un testo protetto con hash corrispondente | Protezione dalla re-identificazione dal contesto |
-| Se qualcosa non funziona, non esce nulla | Protezione da chi controlla già il server |
-| Si sa in anticipo cosa uscirà | Che il servizio esterno non inventi un codice: resta com'è |
+| No text goes out without passing through the single exit | That the recognizer finds 100% of the data: coverage is measured |
+| Only protected text with a matching hash goes out | Protection from re-identification through context |
+| If something fails, nothing goes out | Protection from whoever already controls the server |
+| You know in advance what will go out | That the external service does not invent a code: it stays as it is |
 
-## Licenza
+## License
 
-[Apache 2.0](LICENSE). I modelli NER non sono inclusi nel repository e mantengono le loro licenze: rizzo-pii MIT, Italian_NER_XXL_v2 Apache 2.0, Presidio MIT.
+[Apache 2.0](LICENSE). NER models keep their own licences; Presidio is MIT.
