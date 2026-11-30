@@ -13,6 +13,10 @@ ANSWER    Call [[PERSON_615]] of [[COMPANY_292]] back on Thursday
 THE USER  Call Giulia of Gelateria Bianchi back on Thursday
 ```
 
+## The problem
+
+LLM-based applications send notes and documents to external services, and with them the personal data they contain. Masking the text on every request is slow, since a model must read it each time, and it cannot be checked in advance: what goes out is known only after it has gone.
+
 ## Goals
 
 - No personal data reaches the external service in plain text: neither direct data (names, emails, phone numbers) nor indirect data (addresses, websites).
@@ -57,7 +61,7 @@ THE USER  Call Giulia of Gelateria Bianchi back on Thursday
 | Component | Where | What it does |
 |---|---|---|
 | Recognizer service | Docker container, reachable only from the server | Finds position, type and confidence of personal data |
-| NER models | Inside the recognizer, configurable | Recognize people, places and companies from context |
+| NER models | Plugged into the recognizer by configuration | Recognize people, places and companies from context |
 | Code table | Project database | Same value, same code. Never leaves the project |
 | Pair store | Project database | Protected text, findings, hash, versions |
 | Pair job | Background | Protects new or changed texts, regenerates old ones |
@@ -67,45 +71,45 @@ The reference recognizer is built on **Presidio Analyzer**. Replacement and retu
 
 ## Recognizer models
 
-The pattern does not depend on a specific model: any token-classification NER model can be plugged into the recognizer.
+The pattern provides the structure: recognizer, code table and pair store. NER models are plugged into the recognizer through configuration: a project can use one or several.
+
+### Multiple models
 
 | Option | Meaning |
 |---|---|
-| **One or more models** | Models work side by side; a piece of data is covered if at least one of them finds it. |
-| **Entity types per model** | Each model can be limited to some types, e.g. one on everything, another only on people and companies. |
+| **Any model** | Any token-classification NER model can be added, declared by name, revision and the entity types it covers. |
+| **Side by side** | All models analyze the same text; a piece of data is covered if at least one of them finds it. |
+| **Entity types per model** | Each model can be limited to some types, e.g. one model on all types and extra models only on people and companies, the hardest data to find. |
 | **Long texts** | Texts longer than a model's window are split into overlapping windows, so a name cut at the edge is found whole in the next one. |
-| **Version** | Models, revisions and settings are part of the version: changing them regenerates the pairs. |
 
-Models are not included in the repository: the service downloads them at startup. Choose models whose licence fits your use.
+Each extra model finds more data but costs time and memory, paid only once, when the text comes in. The service downloads the models when it starts. Choose models whose licence fits your project.
 
-### Reference configuration: two models, threshold 0.5
+### Confidence threshold
 
-| Choice | Why |
+Every finding comes with a confidence between 0 and 1, given by the model that found it.
+
+| Threshold | Effect |
 |---|---|
-| **A model specialized in personal data, on all types** | Finds addresses and contacts and reads long notes without splitting them. |
-| **A general NER model, only on people and companies** | Finds more names; used on addresses it tends to merge the city into the address. |
-| **Threshold 0.5** | Raising it removes a few false alarms but loses more data. |
+| **Cover: ≥ 0.5** | The data is replaced in the twin. 0.5 is a starting point to tune on your own texts: raising it removes false alarms but loses more data, lowering it covers more but also harmless words. |
+| **Remember: ≥ 0.8** | A name enters the dictionary only if all the models covering its type agree with high confidence, never on the word of a single model: its mistake would spread to every text. With only one model, the dictionary grows from the registry alone. |
 
-The cost is twice the time and memory, but it is paid only once, when the text comes in.
+## Test targets
 
-## Test results
+Before turning it on, each project measures coverage on its own texts, with data annotated by hand, and checks these targets:
 
-Reference configuration, on 360 realistic texts with 1,463 data items annotated by hand:
-
-| Criterion | Target | Measured |
-|---|---|---|
-| Names protected | ≥ 95% | **95.5%** (884 of 926) |
-| Contacts, addresses and postcodes | ≥ 98% | **100%** (195 of 195) |
-| Websites in plain text | about zero | **0** of 128 |
-| Wrong words in the dictionary | about zero | **0** |
-| Delay on each question | ≤ 1 s | **0.1–0.5 s** per model |
-| First protection of the archive | in background | about **25 min** per 1,000 notes |
+| Criterion | Target |
+|---|---|
+| Names protected | ≥ 95% |
+| Contacts, addresses and postcodes | ≥ 98% |
+| Websites in plain text | about zero |
+| Wrong words in the dictionary | about zero |
+| Delay on each question | ≤ 1 s |
+| First protection of the archive | in background |
 
 ## Detailed rules
 
 - **Fixed rules.** They recognize data with a precise shape: emails, phone numbers, tax codes, VAT numbers, IBANs, addresses, websites. Fast and precise, but blind to names: that is why the dictionary and the recognizer are needed.
-- **Dictionary.** The list of names already known, built from the customer and supplier registry and enriched with the names the models find with certainty. It covers a name even where the model misses it, and without the recognizer: this is what makes the final check and the cautious mode work. In the tests, without the dictionary the reference configuration covers 81% of names, with it 95.5%.
-- **Two thresholds.** With confidence ≥ 0.5 the data is covered; a name enters the dictionary only if two models agree with confidence ≥ 0.8.
+- **Dictionary.** The list of names already known, built from the customer and supplier registry and enriched with the names the models find with certainty. It covers a name even where the model misses it, and without the recognizer: this is what makes the final check and the cautious mode work.
 - **Companies.** The dictionary also stores the name without the legal form: "Gelateria Bianchi Srl" → "Gelateria Bianchi".
 - **Short names.** A one-word name ("Rosa", "Aurora") is recognized only when capitalized.
 - **Allow list.** The project provides the words never to cover (brand, products, categories); it is part of the version.
@@ -149,4 +153,4 @@ Reference configuration, on 360 realistic texts with 1,463 data items annotated 
 
 ## License
 
-[Apache 2.0](LICENSE). NER models are not included in the repository and keep their own licences; Presidio is MIT.
+[Apache 2.0](LICENSE). NER models keep their own licences; Presidio is MIT.
