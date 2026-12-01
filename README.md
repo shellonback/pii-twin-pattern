@@ -153,4 +153,4 @@ Before turning it on, each project measures coverage on its own texts, with data
 
 ## License
 
-[Apache 2.0](LICENSE). NER models keep their own licences; Presidio is MIT.
+[MIT](LICENSE). NER models keep their own licences; Presidio is MIT.
