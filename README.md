@@ -5,12 +5,12 @@
 Every note or document in a project has a **protected twin**, created when the text comes in or changes. Only the twin goes out to the external service (an AI model, a translation, summary or search service). The user always reads the real names.
 
 ```
-NOTE      Call with Mario Rossi of Gelateria Bianchi, Via Roma 12. Call Giulia back: giulia@bianchi.example
+NOTE      Call with Emma Clarke of Bluefin Logistics, 42 Harbor Road. Call Liam back: liam@bluefin.example
 TWIN      Call with [[PERSON_14]] of [[COMPANY_292]], [ADDRESS]. Call [[PERSON_615]] back: [EMAIL]
 
-QUESTION  When do I call Giulia back?      →  sent: When do I call [[PERSON_615]] back?
+QUESTION  When do I call Liam back?      →  sent: When do I call [[PERSON_615]] back?
 ANSWER    Call [[PERSON_615]] of [[COMPANY_292]] back on Thursday
-THE USER  Call Giulia of Gelateria Bianchi back on Thursday
+THE USER  Call Liam of Bluefin Logistics back on Thursday
 ```
 
 ## The problem
@@ -30,21 +30,23 @@ LLM-based applications send notes and documents to external services, and with t
 
 <sub>Editable version: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net or the draw.io extension for VS Code).</sub>
 
-1. **Intake.** Fixed rules, the dictionary of known names and the recognizer analyze the text and create the twin.
+1. **Intake.** The dictionary of known names and the recognizer (NER models and patterns) analyze the text and create the twin.
 2. **Refresh.** If the configuration changes, a background job regenerates the old pairs.
 3. **Question.** Notes are searched on the originals, but their twins are taken; the question is protected too.
-4. **Final check.** Rules and dictionary go over the whole prompt again, in a few milliseconds.
+4. **Final check.** The dictionary and the recognizer's patterns go over the whole prompt again, in a few milliseconds.
 5. **Send.** A single exit accepts only protected text.
 6. **Return.** Codes in the answer turn back into real names.
 
 ## Anonymize or pseudonymize
 
+Each project chooses the data types to find and how to treat them. By default:
+
 | Data | Treatment | Example |
 |---|---|---|
-| Emails, phone numbers, tax codes, VAT numbers, IBANs, addresses and postcodes | **Anonymized**: label without a code, never restored | `[EMAIL]`, `[ADDRESS]` |
-| People, companies, websites | **Pseudonymized**: stable, reversible code | `[[PERSON_615]]` → Giulia |
+| People and companies | **Pseudonymized**: stable, reversible code | `[[PERSON_615]]` → Liam |
+| Any other type found (emails, phone numbers, IBANs, addresses, websites…) | **Anonymized**: label without a code, never restored | `[EMAIL]`, `[ADDRESS]` |
 | Contacts in dedicated fields (address book, customer record) | **Excluded**: they never enter the texts that go out | — |
-| Cities | Stay in plain text: an area, not an identifier | `[ADDRESS], Bergamo` |
+| Types the project does not enable | Stay in plain text, e.g. cities: an area, not an identifier | `[ADDRESS], Springfield` |
 
 ## The five rules
 
@@ -52,9 +54,9 @@ LLM-based applications send notes and documents to external services, and with t
 |---|---|
 | **Pair** | Next to the original are stored the protected text, the findings (type, code, confidence), the hash of the original and the versions. |
 | **Hash** | If the original changes, the text does not go out until the pair is rebuilt. |
-| **Version** | If the configuration changes (models, thresholds, allow list), old pairs are regenerated. |
-| **Fail-closed** | If protection fails, nothing goes out. |
-| **Final check** | Before sending, rules and dictionary go over the whole text again: they cover names remembered later. |
+| **Version** | If the configuration changes (models, patterns, thresholds, types, allow list), old pairs are regenerated. |
+| **Fail-closed** | If protection fails or the recognizer is down, nothing goes out. |
+| **Final check** | Before sending, the dictionary and the recognizer's patterns go over the whole text again: they cover names remembered later. |
 
 ## Components
 
@@ -62,6 +64,7 @@ LLM-based applications send notes and documents to external services, and with t
 |---|---|---|
 | Recognizer service | Docker container, reachable only from the server | Finds position, type and confidence of personal data |
 | NER models | Plugged into the recognizer by configuration | Recognize people, places and companies from context |
+| Patterns | Enabled in the recognizer by configuration | Recognize data with a precise shape: emails, phone numbers, IBANs, websites, national IDs |
 | Code table | Project database | Same value, same code. Never leaves the project |
 | Pair store | Project database | Protected text, findings, hash, versions |
 | Pair job | Background | Protects new or changed texts, regenerates old ones |
@@ -71,7 +74,7 @@ The reference recognizer is built on **Presidio Analyzer**. Replacement and retu
 
 ## Recognizer models
 
-The pattern provides the structure: recognizer, code table and pair store. NER models are plugged into the recognizer through configuration: a project can use one or several.
+The pattern provides the structure: recognizer, code table and pair store. NER models and patterns are plugged into the recognizer through configuration: a project can use one or several, and enables only the patterns that fit its countries and data.
 
 ### Multiple models
 
@@ -91,7 +94,7 @@ Every finding comes with a confidence between 0 and 1, given by the model that f
 | Threshold | Effect |
 |---|---|
 | **Cover: ≥ 0.5** | The data is replaced in the twin. 0.5 is a starting point to tune on your own texts: raising it removes false alarms but loses more data, lowering it covers more but also harmless words. |
-| **Remember: ≥ 0.8** | A name enters the dictionary only if all the models covering its type agree with high confidence, never on the word of a single model: its mistake would spread to every text. With only one model, the dictionary grows from the registry alone. |
+| **Remember: ≥ 0.8** | A value gets a code, and enters the dictionary, only if its type is set to be coded and its confidence is high. Below that it gets a label: a doubtful value never enters the code table, or its mistake would spread to every text. |
 
 ## Test targets
 
@@ -108,13 +111,13 @@ Before turning it on, each project measures coverage on its own texts, with data
 
 ## Detailed rules
 
-- **Fixed rules.** They recognize data with a precise shape: emails, phone numbers, tax codes, VAT numbers, IBANs, addresses, websites. Fast and precise, but blind to names: that is why the dictionary and the recognizer are needed.
-- **Dictionary.** The list of names already known, built from the customer and supplier registry and enriched with the names the models find with certainty. It covers a name even where the model misses it, and without the recognizer: this is what makes the final check and the cautious mode work.
-- **Companies.** The dictionary also stores the name without the legal form: "Gelateria Bianchi Srl" → "Gelateria Bianchi".
-- **Short names.** A one-word name ("Rosa", "Aurora") is recognized only when capitalized.
+- **Patterns.** They recognize data with a precise shape: emails, phone numbers, IBANs, credit cards, IP addresses, websites and national IDs of the countries the project enables. Fast and precise, but blind to names: that is why the NER models and the dictionary are needed.
+- **Dictionary.** The list of names already known, built from the project's registry (customers, suppliers) and enriched with the names the models find with certainty. It covers a name even where a model misses it.
+- **Companies.** The dictionary also stores the name without the legal form: "Bluefin Logistics Ltd" → "Bluefin Logistics".
+- **Short names.** A one-word name ("Grace", "Hope") is recognized only when capitalized.
 - **Allow list.** The project provides the words never to cover (brand, products, categories); it is part of the version.
-- **Recognizer down.** New notes wait; the question goes through in cautious mode: known names with their code, everything else `[NAME]`.
-- **Malformed codes.** `[[PERSON 14]]`, `[PERSON_14]`, `[[person_14]]` turn back into "Mario Rossi"; a code that does not exist stays as it is.
+- **Recognizer down.** The service stops: new notes wait and the question is not sent, because it cannot be protected. Pairs already saved stay valid; nothing goes out until the recognizer is back.
+- **Malformed codes.** `[[PERSON 14]]`, `[PERSON_14]`, `[[person_14]]` turn back into "Emma Clarke"; a code that does not exist stays as it is.
 
 ## Code table security
 
@@ -127,16 +130,18 @@ Before turning it on, each project measures coverage on its own texts, with data
 
 | Interface | What it must do |
 |---|---|
-| `Recognizer` | `analyze(text)` → findings (start, end, type, confidence); has a `version` |
-| `CodeStore` | `codeFor(type, value, remember)`, `valueOf(code)`, `dictionary()`; has a `version` |
-| `PairStore` | `get(id)`, `put(pair)`, `stale(version)` |
-| `Pair` | id, hash of the original, protected text, findings, versions, date |
+| `Recognizer` | `analyze(text)` → findings (start, end, type, confidence, source); has a `version` |
+| `CodeStore` | `codeFor(type, value)`, `valueOf(code)` |
+| `PairStore` | `get(id)`, `save(pair)`, `outdated(versions)` |
+| `NoteSource` | Reads the project's notes: `get(id)`, `changedSince(cursor)` |
+| `NameRegistry` | The project's known names: `names()`, `remember(name)` |
+| `Pair` | id, hash of the original, protected text, findings, versions (recognizer and configuration), date |
 | `Gate` | `send(text: Protected)` with the final check; `reveal(answer)` puts the values back |
 | `Provider` | Connection to the external service; receives only `Protected` text |
 
 ## How a project adopts it
 
-1. Starts the recognizer with the chosen models and configuration.
+1. Starts the recognizer with the chosen models, patterns and configuration.
 2. Creates the pair for every new or changed note or document.
 3. Provides the registry of known names and the allow list.
 4. Replaces direct calls to the external service with the `Gate`.
@@ -153,4 +158,4 @@ Before turning it on, each project measures coverage on its own texts, with data
 
 ## License
 
-[Apache 2.0](LICENSE). NER models keep their own licences; Presidio is MIT.
+[MIT](LICENSE). NER models keep their own licences; Presidio is MIT.
