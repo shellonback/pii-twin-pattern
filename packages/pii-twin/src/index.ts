@@ -1,3 +1,8 @@
+export type { Protected } from "./protected.ts";
+export * from "./types.ts";
+export type * from "./contracts.ts";
+export * from "./config.ts";
+
 /** Minimum Node version: needed for node:sqlite without flags. */
 export const MIN_NODE_VERSION = "22.13.0";
 
