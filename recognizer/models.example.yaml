@@ -1,0 +1,26 @@
+# Standard recognizer configuration.
+# Copy it to models.yaml (kept out of git) and replace the placeholders with the project's models.
+# Any change to this file changes the version: old pairs are regenerated.
+
+# Language of the texts: used only to split them into words.
+language: it
+
+models:
+  # Main model: covers all entity types.
+  - name: <organization>/<ner-model>     # token-classification model name
+    revision: <commit-hash>              # pinned revision, never "main"
+    labels:                              # model labels → pattern types
+      PER: PERSON
+      ORG: COMPANY
+      LOC: LOCATION
+    window: 512                          # tokens read at a time
+    overlap: 64                          # tokens repeated between two windows
+
+  # Additional model.
+  - name: <organization>/<second-ner-model>
+    revision: <commit-hash>
+    labels:
+      PER: PERSON
+      ORG: COMPANY
+    window: 512
+    overlap: 64

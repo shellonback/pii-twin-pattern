@@ -1,0 +1,17 @@
+{
+  "name": "pii-twin-pattern",
+  "private": true,
+  "description": "Reference implementation of the PII Twin pattern",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm test --workspaces"
+  }
+}

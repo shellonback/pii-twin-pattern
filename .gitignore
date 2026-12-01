@@ -1,0 +1,22 @@
+# PromptOps context snapshot
+.promptops/
+
+# PromptOps session assets
+.promptops-assets/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+.venv/
+
+# Local configuration and data: never in the repo
+.env
+.env.*
+!.env.example
+recognizer/models.yaml
+*.sqlite
+*.sqlite-*

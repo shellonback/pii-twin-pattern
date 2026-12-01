@@ -1,0 +1,9 @@
+/** Minimum Node version: needed for node:sqlite without flags. */
+export const MIN_NODE_VERSION = "22.13.0";
+
+/** True if the given Node version is at least the minimum. */
+export function isSupportedNode(version: string = process.versions.node): boolean {
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  const [minMajor = 0, minMinor = 0] = MIN_NODE_VERSION.split(".").map(Number);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
