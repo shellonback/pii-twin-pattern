@@ -16,6 +16,7 @@ test("project options merge with the defaults", () => {
   assert.deepEqual(config.thresholds, { cover: 0.6, remember: 0.8 });
   assert.deepEqual(config.types, { PERSON: "label", COMPANY: "code", VAT_NUMBER: "code" });
   assert.equal(DEFAULT_CONFIG.types["VAT_NUMBER"], undefined);
+  assert.deepEqual(defineConfig({ legalForms: ["KK"] }).legalForms, ["KK"]);
 });
 
 test("invalid thresholds are rejected", () => {
@@ -44,5 +45,6 @@ test("config version changes with the settings, not with their order", () => {
   assert.equal(configVersion(a), configVersion(b));
   assert.notEqual(configVersion(a), configVersion(defineConfig()));
   assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ thresholds: { remember: 0.9 } })));
+  assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ legalForms: ["KK"] })));
   assert.match(configVersion(a), /^[0-9a-f]{12}$/);
 });

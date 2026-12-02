@@ -24,6 +24,8 @@ export interface Finding {
   /** Confidence from 0 to 1. */
   score: number;
   source: FindingSource;
+  /** Known value it stands for, when the text shows a variant (e.g. a company without its legal form). */
+  value?: string;
 }
 
 /** How a finding is replaced: a stable code ([[PERSON_14]]) or a plain label ([EMAIL]). */
