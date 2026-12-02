@@ -1,0 +1,177 @@
+import { DatabaseSync } from "node:sqlite";
+import type { PiiTwinConfig } from "./config.ts";
+import type { CodeStore, PairStore, RememberedNames } from "./contracts.ts";
+import { decrypt, deriveKeys, encrypt, fingerprint, type VaultKeys } from "./crypto.ts";
+import { fold, stripLegalForm } from "./dictionary.ts";
+import { seal } from "./protected.ts";
+import { EntityTypes, type EntityType, type KnownName, type MaskedSpan, type Pair, type PairVersions } from "./types.ts";
+
+export interface VaultOptions {
+  /** SQLite file, outside the repo; ":memory:" for tests. */
+  path: string;
+  /** 32 bytes from a server environment variable, never stored in the vault. */
+  key: Uint8Array;
+  config: PiiTwinConfig;
+}
+
+/** Codes, pairs and remembered names of the library, encrypted where they hold values. */
+export interface Vault {
+  codes: CodeStore;
+  pairs: PairStore;
+  remembered: RememberedNames;
+  /** Keyed hash of a source text, to notice when the note changes. */
+  hashSource(text: string): string;
+  close(): void;
+}
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS counters (type TEXT PRIMARY KEY, last INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS codes (
+    code TEXT PRIMARY KEY, type TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE,
+    value BLOB NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS remembered (
+    fingerprint TEXT PRIMARY KEY, type TEXT NOT NULL, value BLOB NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS pairs (
+    id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, text TEXT NOT NULL, spans TEXT NOT NULL,
+    recognizer_version TEXT NOT NULL, config_version TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS pairs_versions ON pairs (recognizer_version, config_version);
+`;
+
+/** Opens the vault, creating its tables the first time. */
+export function openVault({ path, key, config }: VaultOptions): Vault {
+  const keys = deriveKeys(key);
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+  db.exec(SCHEMA);
+  checkKey(db, keys);
+
+  // Same rules as the dictionary: "BLUEFIN LOGISTICS" and "Bluefin Logistics Ltd" are one value.
+  const identity = (type: EntityType, value: string): string => {
+    const name = type === EntityTypes.COMPANY ? stripLegalForm(value, config.legalForms) : value;
+    return fingerprint(keys.fingerprint, type, fold(name).trim().replace(/\s+/gu, " "));
+  };
+  const now = () => new Date().toISOString();
+
+  const codes: CodeStore = {
+    async codeFor(type, value, options = {}) {
+      const id = identity(type, value);
+      return transaction(db, () => {
+        const row = db.prepare("SELECT code FROM codes WHERE fingerprint = ?").get(id) as { code: string } | undefined;
+        if (row) {
+          if (options.fromRegistry) {
+            db.prepare("UPDATE codes SET value = ? WHERE code = ?").run(encrypt(keys.encrypt, value, row.code), row.code);
+          }
+          return row.code;
+        }
+        // The counter lives apart from the codes, so a deleted number is never given again.
+        const { last } = db
+          .prepare("INSERT INTO counters (type, last) VALUES (?, 1) ON CONFLICT (type) DO UPDATE SET last = last + 1 RETURNING last")
+          .get(type) as { last: number };
+        const code = `${type}_${last}`;
+        db.prepare("INSERT INTO codes (code, type, fingerprint, value, created_at) VALUES (?, ?, ?, ?, ?)").run(
+          code, type, id, encrypt(keys.encrypt, value, code), now());
+        return code;
+      });
+    },
+    async valueOf(code) {
+      const row = db.prepare("SELECT value FROM codes WHERE code = ?").get(code) as { value: Uint8Array } | undefined;
+      return row ? decrypt(keys.encrypt, row.value, code) : undefined;
+    },
+    async forget(type, value) {
+      return db.prepare("DELETE FROM codes WHERE fingerprint = ?").run(identity(type, value)).changes > 0;
+    },
+  };
+
+  const pairs: PairStore = {
+    async get(id) {
+      const row = db.prepare("SELECT * FROM pairs WHERE id = ?").get(id) as PairRow | undefined;
+      return row ? toPair(row) : undefined;
+    },
+    async save(pair) {
+      db.prepare(
+        `INSERT INTO pairs (id, source_hash, text, spans, recognizer_version, config_version, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET source_hash = excluded.source_hash, text = excluded.text, spans = excluded.spans,
+           recognizer_version = excluded.recognizer_version, config_version = excluded.config_version, created_at = excluded.created_at`,
+      ).run(pair.id, pair.sourceHash, pair.text, JSON.stringify(pair.spans), pair.versions.recognizer, pair.versions.config, pair.createdAt);
+    },
+    async outdated(current: PairVersions, limit) {
+      const rows = db
+        .prepare("SELECT id FROM pairs WHERE recognizer_version != ? OR config_version != ? ORDER BY id LIMIT ?")
+        .all(current.recognizer, current.config, limit) as { id: string }[];
+      return rows.map((row) => row.id);
+    },
+  };
+
+  const remembered: RememberedNames = {
+    async list() {
+      const rows = db.prepare("SELECT fingerprint, type, value FROM remembered ORDER BY rowid").all() as RememberedRow[];
+      return rows.map((row) => ({ type: row.type, value: decrypt(keys.encrypt, row.value, row.fingerprint) }));
+    },
+    async add(name: KnownName) {
+      const id = identity(name.type, name.value);
+      db.prepare("INSERT OR IGNORE INTO remembered (fingerprint, type, value, created_at) VALUES (?, ?, ?, ?)").run(
+        id, name.type, encrypt(keys.encrypt, name.value, id), now());
+    },
+    async remove(name: KnownName) {
+      return db.prepare("DELETE FROM remembered WHERE fingerprint = ?").run(identity(name.type, name.value)).changes > 0;
+    },
+  };
+
+  return {
+    codes,
+    pairs,
+    remembered,
+    hashSource: (text) => fingerprint(keys.fingerprint, "source", text),
+    close: () => db.close(),
+  };
+}
+
+type PairRow = {
+  id: string;
+  source_hash: string;
+  text: string;
+  spans: string;
+  recognizer_version: string;
+  config_version: string;
+  created_at: string;
+};
+
+type RememberedRow = {
+  fingerprint: string;
+  type: string;
+  value: Uint8Array;
+};
+
+function toPair(row: PairRow): Pair {
+  return {
+    id: row.id,
+    sourceHash: row.source_hash,
+    text: seal(row.text),
+    spans: JSON.parse(row.spans) as MaskedSpan[],
+    versions: { recognizer: row.recognizer_version, config: row.config_version },
+    createdAt: row.created_at,
+  };
+}
+
+// With another key every fingerprint would differ and the same names would get new codes.
+function checkKey(db: DatabaseSync, keys: VaultKeys): void {
+  const check = fingerprint(keys.fingerprint, "key-check");
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'key_check'").get() as { value: string } | undefined;
+  if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('key_check', ?)").run(check);
+  else if (row.value !== check) throw new Error("The vault key does not match this vault");
+}
+
+/** Runs the work in one write transaction: other processes wait instead of reading half a change. */
+function transaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}

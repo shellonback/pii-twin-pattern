@@ -1,0 +1,147 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineConfig } from "../src/config.ts";
+import { decrypt, deriveKeys, encrypt } from "../src/crypto.ts";
+import { seal } from "../src/protected.ts";
+import type { Pair } from "../src/types.ts";
+import { openVault } from "../src/vault.ts";
+
+const config = defineConfig();
+const key = randomBytes(32);
+const memory = () => openVault({ path: ":memory:", key, config });
+
+/** A vault file in a fresh temporary folder, removed after the test. */
+function withFile(run: (path: string) => Promise<void>): () => Promise<void> {
+  return async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pii-twin-"));
+    try {
+      await run(join(dir, "vault.sqlite"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+test("the same value always gets the same code, and codes count per type", async () => {
+  const { codes } = memory();
+  assert.equal(await codes.codeFor("PERSON", "Emma Clarke"), "PERSON_1");
+  assert.equal(await codes.codeFor("PERSON", "Liam"), "PERSON_2");
+  assert.equal(await codes.codeFor("PERSON", "Emma Clarke"), "PERSON_1");
+  assert.equal(await codes.codeFor("COMPANY", "Bluefin Logistics Ltd"), "COMPANY_1");
+  assert.equal(await codes.valueOf("PERSON_2"), "Liam");
+  assert.equal(await codes.valueOf("PERSON_99"), undefined);
+});
+
+test("case, accents, spaces and legal form do not create a new code", async () => {
+  const { codes } = memory();
+  const code = await codes.codeFor("PERSON", "Zoë Müller");
+  assert.equal(await codes.codeFor("PERSON", "ZOE  MULLER "), code);
+  const company = await codes.codeFor("COMPANY", "Bluefin Logistics Ltd");
+  assert.equal(await codes.codeFor("COMPANY", "BLUEFIN LOGISTICS"), company);
+  assert.equal(await codes.codeFor("COMPANY", "Bluefin Logistics Ltd."), company);
+});
+
+test("the legal form is dropped only from companies, and types never share a code", async () => {
+  const { codes } = memory();
+  assert.notEqual(await codes.codeFor("PERSON", "Maria Sa"), await codes.codeFor("PERSON", "Maria"));
+  assert.notEqual(await codes.codeFor("PERSON", "Jordan"), await codes.codeFor("COMPANY", "Jordan"));
+});
+
+test("a registry value replaces the value shown, and the code stays the same", async () => {
+  const { codes } = memory();
+  const code = await codes.codeFor("COMPANY", "BLUEFIN LOGISTICS");
+  assert.equal(await codes.codeFor("COMPANY", "Bluefin Logistics Ltd"), code);
+  assert.equal(await codes.valueOf(code), "BLUEFIN LOGISTICS");
+  assert.equal(await codes.codeFor("COMPANY", "Bluefin Logistics Ltd", { fromRegistry: true }), code);
+  assert.equal(await codes.valueOf(code), "Bluefin Logistics Ltd");
+});
+
+test("a forgotten code is gone and its number is never given again", async () => {
+  const { codes } = memory();
+  await codes.codeFor("PERSON", "Monday");
+  await codes.codeFor("PERSON", "Liam");
+  assert.equal(await codes.forget("PERSON", "monday"), true);
+  assert.equal(await codes.forget("PERSON", "Monday"), false);
+  assert.equal(await codes.valueOf("PERSON_1"), undefined);
+  assert.equal(await codes.codeFor("PERSON", "Monday"), "PERSON_3");
+});
+
+test("pairs are saved, replaced and found when their versions are old", async () => {
+  const vault = memory();
+  const pair = (id: string, config: string): Pair => ({
+    id,
+    sourceHash: vault.hashSource(`note ${id}`),
+    text: seal("Call [[PERSON_1]] back"),
+    spans: [{ start: 5, end: 16, type: "PERSON", replacement: "[[PERSON_1]]", score: 1 }],
+    versions: { recognizer: "r1", config },
+    createdAt: "2026-12-02T10:00:00.000Z",
+  });
+  await vault.pairs.save(pair("a", "c1"));
+  await vault.pairs.save(pair("b", "c1"));
+  await vault.pairs.save(pair("b", "c2"));
+  assert.deepEqual(await vault.pairs.get("b"), pair("b", "c2"));
+  assert.equal(await vault.pairs.get("missing"), undefined);
+  assert.deepEqual(await vault.pairs.outdated({ recognizer: "r1", config: "c2" }, 10), ["a"]);
+  assert.deepEqual(await vault.pairs.outdated({ recognizer: "r2", config: "c2" }, 1), ["a"]);
+  assert.deepEqual(await vault.pairs.outdated({ recognizer: "r1", config: "c1" }, 10), ["b"]);
+});
+
+test("the source hash needs the key and changes with the text", () => {
+  const a = memory();
+  const b = openVault({ path: ":memory:", key: randomBytes(32), config });
+  assert.equal(a.hashSource("Call Liam"), a.hashSource("Call Liam"));
+  assert.notEqual(a.hashSource("Call Liam"), a.hashSource("Call Liam."));
+  assert.notEqual(a.hashSource("Call Liam"), b.hashSource("Call Liam"));
+});
+
+test("remembered names are kept once, listed and removed", async () => {
+  const { remembered } = memory();
+  await remembered.add({ value: "Noah Bennett", type: "PERSON" });
+  await remembered.add({ value: "NOAH BENNETT", type: "PERSON" });
+  await remembered.add({ value: "Harbor Foods Inc.", type: "COMPANY" });
+  assert.deepEqual(await remembered.list(), [
+    { value: "Noah Bennett", type: "PERSON" },
+    { value: "Harbor Foods Inc.", type: "COMPANY" },
+  ]);
+  assert.equal(await remembered.remove({ value: "noah bennett", type: "PERSON" }), true);
+  assert.equal(await remembered.remove({ value: "Noah Bennett", type: "PERSON" }), false);
+  assert.deepEqual(await remembered.list(), [{ value: "Harbor Foods Inc.", type: "COMPANY" }]);
+});
+
+test("data survives reopening, and values never appear in clear in the file", withFile(async (path) => {
+  const first = openVault({ path, key, config });
+  const code = await first.codes.codeFor("PERSON", "Emma Clarke");
+  await first.remembered.add({ value: "Noah Bennett", type: "PERSON" });
+  first.close();
+
+  const second = openVault({ path, key, config });
+  assert.equal(await second.codes.codeFor("PERSON", "Emma Clarke"), code);
+  assert.equal(await second.codes.valueOf(code), "Emma Clarke");
+  assert.equal(await second.codes.codeFor("PERSON", "Liam"), "PERSON_2");
+  second.close();
+
+  const raw = readFileSync(path).toString("latin1") + readFileSync(`${path}-wal`, { flag: "a+" }).toString("latin1");
+  for (const name of ["Emma Clarke", "Noah Bennett", "Liam", "emma clarke"]) assert.equal(raw.includes(name), false, name);
+}));
+
+test("a different key cannot open the vault", withFile(async (path) => {
+  openVault({ path, key, config }).close();
+  assert.throws(() => openVault({ path, key: randomBytes(32), config }), /key does not match/);
+  assert.throws(() => openVault({ path, key: randomBytes(16), config }), /32 bytes/);
+}));
+
+test("encrypted values fail with the wrong key, changed bytes or another row", () => {
+  const keys = deriveKeys(key);
+  const sealed = encrypt(keys.encrypt, "Emma Clarke", "PERSON_1");
+  assert.equal(decrypt(keys.encrypt, sealed, "PERSON_1"), "Emma Clarke");
+  assert.notDeepEqual(encrypt(keys.encrypt, "Emma Clarke", "PERSON_1"), sealed);
+  assert.throws(() => decrypt(deriveKeys(randomBytes(32)).encrypt, sealed, "PERSON_1"));
+  assert.throws(() => decrypt(keys.encrypt, sealed, "PERSON_2"));
+  const changed = Buffer.from(sealed);
+  changed[changed.length - 1] = (changed[changed.length - 1] ?? 0) ^ 1;
+  assert.throws(() => decrypt(keys.encrypt, changed, "PERSON_1"));
+});

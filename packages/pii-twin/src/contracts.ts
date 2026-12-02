@@ -10,10 +10,12 @@ export interface Recognizer {
 
 /** Stable codes for coded values, kept in the vault. */
 export interface CodeStore {
-  /** Returns the existing code for the value, or creates the next one. */
-  codeFor(type: EntityType, value: string): Promise<string>;
+  /** Returns the existing code for the value, or creates the next one; a registry value replaces the one shown. */
+  codeFor(type: EntityType, value: string, options?: { fromRegistry?: boolean }): Promise<string>;
   /** Clear value of a code, to restore the AI answer. Undefined if unknown. */
   valueOf(code: string): Promise<string | undefined>;
+  /** Deletes the code of a value; its number is never given again. False if there was none. */
+  forget(type: EntityType, value: string): Promise<boolean>;
 }
 
 /** Protected pairs, kept in the vault. */
@@ -39,6 +41,14 @@ export interface NameRegistry {
   names(): Promise<KnownName[]>;
   /** Adds a name found with high confidence. */
   remember(name: KnownName): Promise<void>;
+}
+
+/** Names remembered by the library, kept in the vault. */
+export interface RememberedNames {
+  list(): Promise<KnownName[]>;
+  add(name: KnownName): Promise<void>;
+  /** False if the name was not remembered. */
+  remove(name: KnownName): Promise<boolean>;
 }
 
 /** External AI service: accepts only protected text. */
