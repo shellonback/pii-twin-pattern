@@ -5,16 +5,18 @@ import type { Finding } from "../src/types.ts";
 
 const finding = (type: string, score: number): Finding => ({ start: 0, end: 4, type, score, source: "recognizer:test" });
 
-test("defaults: cover 0.5, remember 0.8, people and companies coded", () => {
+test("defaults: cover 0.5, remember 0.8, people, names and companies coded", () => {
   const config = defineConfig();
   assert.deepEqual(config.thresholds, { cover: 0.5, remember: 0.8 });
-  assert.deepEqual(config.types, { PERSON: "code", COMPANY: "code" });
+  assert.deepEqual(config.types, { PERSON: "code", COMPANY: "code", NAME: "code" });
+  assert.deepEqual(config.singleWordTypes, { PERSON: "NAME" });
+  assert.equal(config.rememberMinWords, 2);
 });
 
 test("project options merge with the defaults", () => {
   const config = defineConfig({ thresholds: { cover: 0.6 }, types: { VAT_NUMBER: "code", PERSON: "label" } });
   assert.deepEqual(config.thresholds, { cover: 0.6, remember: 0.8 });
-  assert.deepEqual(config.types, { PERSON: "label", COMPANY: "code", VAT_NUMBER: "code" });
+  assert.deepEqual(config.types, { PERSON: "label", COMPANY: "code", NAME: "code", VAT_NUMBER: "code" });
   assert.equal(DEFAULT_CONFIG.types["VAT_NUMBER"], undefined);
   assert.deepEqual(defineConfig({ legalForms: ["KK"] }).legalForms, ["KK"]);
 });
@@ -51,6 +53,17 @@ test("keep leaves a type in clear once it is found", () => {
   assert.equal(treatmentOf(finding("LOCATION", 0.99), config), "keep");
   assert.equal(treatmentOf(finding("LOCATION", 0.3), config), "ignore");
   assert.equal(treatmentOf(finding("LOCATION", 0.99), defineConfig()), "label");
+});
+
+test("rememberMinWords is a whole number of at least 1", () => {
+  assert.equal(defineConfig({ rememberMinWords: 1 }).rememberMinWords, 1);
+  assert.throws(() => defineConfig({ rememberMinWords: 0 }), RangeError);
+  assert.throws(() => defineConfig({ rememberMinWords: 1.5 }), RangeError);
+});
+
+test("config version changes with the one-word rules", () => {
+  assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ rememberMinWords: 3 })));
+  assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ singleWordTypes: {} })));
 });
 
 test("unknown treatments are refused", () => {

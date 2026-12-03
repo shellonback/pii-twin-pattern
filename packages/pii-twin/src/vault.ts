@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { PiiTwinConfig } from "./config.ts";
-import type { CodeStore, PairStore, RememberedNames } from "./contracts.ts";
+import type { CodeStore, CursorStore, PairStore, RememberedNames } from "./contracts.ts";
 import { decrypt, deriveKeys, encrypt, fingerprint, type VaultKeys } from "./crypto.ts";
 import { fold, stripLegalForm } from "./dictionary.ts";
 import { seal } from "./protected.ts";
@@ -19,6 +19,7 @@ export interface Vault {
   codes: CodeStore;
   pairs: PairStore;
   remembered: RememberedNames;
+  cursor: CursorStore;
   /** Keyed hash of a source text, to notice when the note changes. */
   hashSource(text: string): string;
   close(): void;
@@ -102,6 +103,20 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
         .all(current.recognizer, current.config, limit) as { id: string }[];
       return rows.map((row) => row.id);
     },
+    async delete(id) {
+      return db.prepare("DELETE FROM pairs WHERE id = ?").run(id).changes > 0;
+    },
+  };
+
+  const cursor: CursorStore = {
+    async get() {
+      const row = db.prepare("SELECT value FROM meta WHERE key = 'job_cursor'").get() as { value: string } | undefined;
+      return row?.value;
+    },
+    async set(value) {
+      if (value === undefined) db.prepare("DELETE FROM meta WHERE key = 'job_cursor'").run();
+      else db.prepare("INSERT INTO meta (key, value) VALUES ('job_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(value);
+    },
   };
 
   const remembered: RememberedNames = {
@@ -123,6 +138,7 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     codes,
     pairs,
     remembered,
+    cursor,
     hashSource: (text) => fingerprint(keys.fingerprint, "source", text),
     close: () => db.close(),
   };

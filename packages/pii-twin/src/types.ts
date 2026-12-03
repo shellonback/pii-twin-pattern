@@ -6,6 +6,8 @@ export type EntityType = string;
 /** Common type names; a project can use any other. */
 export const EntityTypes = {
   PERSON: "PERSON",
+  /** A single word found as a person: less sure, so it codes the name, not the person. */
+  NAME: "NAME",
   COMPANY: "COMPANY",
   LOCATION: "LOCATION",
   ADDRESS: "ADDRESS",

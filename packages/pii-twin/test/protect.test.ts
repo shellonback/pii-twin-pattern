@@ -75,7 +75,41 @@ test("overlapping findings become one stretch, so no piece stays in clear", asyn
 test("findings that only touch stay separate", async () => {
   const text = "EmmaClarke";
   const { protector } = setup([at(text, "Emma", "PERSON", 0.9), at(text, "Clarke", "PERSON", 0.9)]);
-  assert.equal((await protector.protect(text)).text, "[[PERSON_1]][[PERSON_2]]");
+  assert.equal((await protector.protect(text)).text, "[[NAME_1]][[NAME_2]]");
+});
+
+test("one word found as a person codes the name; only names of two words are remembered", async () => {
+  const text = "Quote for Noah Fischer, sent by Noah. Ask Bluefin and Liam.";
+  const alone = text.indexOf("Noah.");
+  const { protector, vault } = setup(
+    [
+      at(text, "Noah Fischer", "PERSON", 0.95),
+      { start: alone, end: alone + 4, type: "PERSON", score: 0.95, source: MODEL },
+      at(text, "Bluefin", "COMPANY", 0.95),
+    ],
+    { names: [{ value: "Liam", type: "PERSON" }] },
+  );
+  const result = await protector.protect(text);
+  assert.equal(result.text, "Quote for [[PERSON_1]], sent by [[NAME_1]]. Ask [[COMPANY_1]] and [[PERSON_2]].");
+  // A registry name keeps its type; one-word findings are coded but not remembered.
+  assert.deepEqual(result.remember, [{ value: "Noah Fischer", type: "PERSON" }]);
+  assert.equal(await vault.codes.valueOf("NAME_1"), "Noah");
+});
+
+test("a person beats a name found by another model on the same words", async () => {
+  const text = "Quote for Noah Fischer";
+  const { protector } = setup([at(text, "Noah Fischer", "PERSON", 0.85), at(text, "Noah Fischer", "NAME", 0.99, SECOND)], {
+    recognizers: { ...DECLARED, [SECOND]: ["NAME"] },
+  });
+  assert.equal((await protector.protect(text)).text, "Quote for [[PERSON_1]]");
+});
+
+test("one-word rules follow the configuration", async () => {
+  const text = "Sent by Noah";
+  const findings = [at(text, "Noah", "PERSON", 0.95)];
+  const plain = await setup(findings, { config: { singleWordTypes: {}, rememberMinWords: 1 } }).protector.protect(text);
+  assert.equal(plain.text, "Sent by [[PERSON_1]]");
+  assert.deepEqual(plain.remember, [{ value: "Noah", type: "PERSON" }]);
 });
 
 test("a code needs all models that know the type to agree", async () => {

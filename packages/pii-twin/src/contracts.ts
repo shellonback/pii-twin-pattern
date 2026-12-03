@@ -25,6 +25,14 @@ export interface PairStore {
   save(pair: Pair): Promise<void>;
   /** Ids of pairs made with other versions, to regenerate. */
   outdated(current: PairVersions, limit: number): Promise<string[]>;
+  /** For notes deleted in the project. False if there was no pair. */
+  delete(id: string): Promise<boolean>;
+}
+
+/** Where the job stopped reading the notes, kept across restarts. */
+export interface CursorStore {
+  get(): Promise<string | undefined>;
+  set(cursor: string | undefined): Promise<void>;
 }
 
 /** Notes of the adopting project, implemented by its adapter. */
@@ -37,11 +45,10 @@ export interface NoteSource {
   ): Promise<{ notes: Note[]; cursor: string | undefined }>;
 }
 
-/** Names known to the project, plus those remembered by the library. */
-export interface NameRegistry {
+/** Registry of the adopting project, read only: names to find and words never masked. Both may change. */
+export interface NameSource {
   names(): Promise<KnownName[]>;
-  /** Adds a name found with high confidence. */
-  remember(name: KnownName): Promise<void>;
+  allowList(): Promise<string[]>;
 }
 
 /** Names remembered by the library, kept in the vault. */

@@ -5,6 +5,7 @@ export * from "./config.ts";
 export { buildDictionary, fold, stripLegalForm, type Dictionary } from "./dictionary.ts";
 export { openVault, type Vault, type VaultOptions } from "./vault.ts";
 export { createProtector, type Protection, type Protector, type ProtectorOptions } from "./protect.ts";
+export { createTwin, DEFAULT_SCHEDULE, type JobReport, type Logger, type Schedule, type Twin, type TwinOptions } from "./twin.ts";
 export {
   createHttpRecognizer,
   DEFAULT_TIMEOUTS,

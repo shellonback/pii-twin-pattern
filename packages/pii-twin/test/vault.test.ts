@@ -88,7 +88,23 @@ test("pairs are saved, replaced and found when their versions are old", async ()
   assert.deepEqual(await vault.pairs.outdated({ recognizer: "r1", config: "c2" }, 10), ["a"]);
   assert.deepEqual(await vault.pairs.outdated({ recognizer: "r2", config: "c2" }, 1), ["a"]);
   assert.deepEqual(await vault.pairs.outdated({ recognizer: "r1", config: "c1" }, 10), ["b"]);
+  assert.equal(await vault.pairs.delete("a"), true);
+  assert.equal(await vault.pairs.delete("a"), false);
+  assert.equal(await vault.pairs.get("a"), undefined);
 });
+
+test("the job cursor is kept across reopening and can be cleared", withFile(async (path) => {
+  const first = openVault({ path, key, config });
+  assert.equal(await first.cursor.get(), undefined);
+  await first.cursor.set("42");
+  await first.cursor.set("43");
+  first.close();
+  const second = openVault({ path, key, config });
+  assert.equal(await second.cursor.get(), "43");
+  await second.cursor.set(undefined);
+  assert.equal(await second.cursor.get(), undefined);
+  second.close();
+}));
 
 test("the source hash needs the key and changes with the text", () => {
   const a = memory();

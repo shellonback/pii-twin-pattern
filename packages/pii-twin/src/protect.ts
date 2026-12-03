@@ -63,7 +63,7 @@ export function createProtector({ config, dictionary, recognizer, codes }: Prote
         spans.push({ start: output.length, end: output.length + replacement.length, type: item.type, replacement, score: item.score });
         output += replacement;
         position = item.end;
-        if (item.treatment === "code" && !item.fromRegistry) {
+        if (item.treatment === "code" && !item.fromRegistry && wordCount(item.value) >= config.rememberMinWords) {
           remember.set(`${item.type}\u0000${fold(item.value)}`, { value: item.value, type: item.type });
         }
       }
@@ -122,16 +122,28 @@ function mergeGroup(
   }
 
   const agreement = agreementOf(group, type, recognizers);
+  // One word alone is less sure: "Noah" codes the name, not the person "Noah Fischer".
+  const narrowed = wordCount(shown) === 1 ? config.singleWordTypes[type] : undefined;
+  if (narrowed) {
+    const treatment = treatmentOf({ type: narrowed, score, agreement }, config);
+    return { ...base, type: narrowed, agreement, treatment: treatment === "ignore" ? "label" : treatment, value: shown, fromRegistry: false };
+  }
   return { ...base, agreement, treatment: treat(agreement), value: shown, fromRegistry: false };
 }
 
-/** The most protective type in the group; then the dictionary's; then the most confident. */
+function wordCount(text: string): number {
+  return text.trim().split(/\s+/u).filter(Boolean).length;
+}
+
+/** The most protective type in the group; then the full one over its one-word form; then the dictionary's; then the most confident. */
 function pickType(group: Finding[], config: PiiTwinConfig): EntityType {
   const rank = (type: EntityType) => PROTECTION[config.types[type] ?? "label"];
+  const reduced = new Set(Object.values(config.singleWordTypes));
+  const full = (type: EntityType) => (reduced.has(type) ? 0 : 1);
   const best = (type: EntityType) => Math.max(...group.filter((f) => f.type === type).map((f) => f.score));
   const fromDictionary = (type: EntityType) => (group.some((f) => f.type === type && f.source === "dictionary") ? 1 : 0);
   const types = [...new Set(group.map((f) => f.type))];
-  types.sort((a, b) => rank(b) - rank(a) || fromDictionary(b) - fromDictionary(a) || best(b) - best(a));
+  types.sort((a, b) => rank(b) - rank(a) || full(b) - full(a) || fromDictionary(b) - fromDictionary(a) || best(b) - best(a));
   return types[0]!;
 }
 
