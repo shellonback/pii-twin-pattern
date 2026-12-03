@@ -19,6 +19,11 @@ def test_patterns_find_data_and_take_the_configured_type():
     assert all(f.score == 1.0 for f in found)
 
 
+def test_each_pattern_declares_its_type():
+    declared = finder({"name": "EmailRecognizer", "type": "EMAIL"}, {"name": "IbanRecognizer", "type": "IBAN"}).declared()
+    assert declared == {"recognizer:EmailRecognizer": ["EMAIL"], "recognizer:IbanRecognizer": ["IBAN"]}
+
+
 def test_offsets_count_unicode_characters():
     text = "😀 Write to emma.clarke@example.com"
     (found,) = finder({"name": "EmailRecognizer", "type": "EMAIL"}).find(text)

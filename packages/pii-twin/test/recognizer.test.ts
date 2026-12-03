@@ -30,9 +30,21 @@ const json = (response: ServerResponse, value: unknown, status = 200) => {
   response.end(typeof value === "string" ? value : JSON.stringify(value));
 };
 
-/** Answers with findings given in Unicode characters, like the Python service. */
-const answering = (findings: object[], version = "abc123def456"): Handler =>
-  (_body, _request, response) => json(response, { version, findings });
+type FindingLike = { source: unknown; type: unknown; [field: string]: unknown };
+
+/** The sources of the findings, each declaring the types it gave. */
+const declaredBy = (findings: FindingLike[]) => {
+  const recognizers: Record<string, unknown[]> = {};
+  for (const { source, type } of findings) (recognizers[String(source)] ??= []).push(type);
+  return recognizers;
+};
+
+/** A full answer with findings given in Unicode characters, like the Python service. */
+const answer = (findings: FindingLike[], version = "abc123def456") =>
+  ({ version, recognizers: declaredBy(findings), findings });
+
+const answering = (findings: FindingLike[], version?: string): Handler =>
+  (_body, _request, response) => json(response, answer(findings, version));
 
 const finding = (start: number, end: number, type = "PERSON", source = "recognizer:example/ner") =>
   ({ start, end, type, score: 0.97, source });
@@ -48,6 +60,7 @@ test("sends the text and mode, and returns the version with the findings", async
   assert.deepEqual(service.requests, [{ path: "/analyze", body: { text, mode: "full" } }]);
   assert.deepEqual(analysis, {
     version: "abc123def456",
+    recognizers: { "recognizer:example/ner": ["PERSON"] },
     findings: [{ start: 5, end: 16, type: "PERSON", score: 0.97, source: "recognizer:example/ner" }],
   });
 });
@@ -121,16 +134,20 @@ test("an answer that is not JSON is refused", async (t) => {
 });
 
 for (const [name, bad] of [
-  ["missing version", { findings: [] }],
-  ["missing findings", { version: "v1" }],
-  ["offset past the end", { version: "v1", findings: [finding(5, 17)] }],
-  ["empty span", { version: "v1", findings: [finding(5, 5)] }],
-  ["negative offset", { version: "v1", findings: [finding(-1, 4)] }],
-  ["fractional offset", { version: "v1", findings: [finding(1.5, 4)] }],
-  ["lower-case type", { version: "v1", findings: [finding(5, 16, "person")] }],
-  ["source not a recognizer", { version: "v1", findings: [finding(5, 16, "PERSON", "dictionary")] }],
-  ["score above 1", { version: "v1", findings: [{ ...finding(5, 16), score: 1.2 }] }],
-  ["score not a number", { version: "v1", findings: [{ ...finding(5, 16), score: "high" }] }],
+  ["missing version", { ...answer([]), version: undefined }],
+  ["missing findings", { ...answer([]), findings: undefined }],
+  ["missing recognizers", { ...answer([finding(5, 16)]), recognizers: undefined }],
+  ["offset past the end", answer([finding(5, 17)])],
+  ["empty span", answer([finding(5, 5)])],
+  ["negative offset", answer([finding(-1, 4)])],
+  ["fractional offset", answer([finding(1.5, 4)])],
+  ["lower-case type", answer([finding(5, 16, "person")])],
+  ["source not a recognizer", answer([finding(5, 16, "PERSON", "dictionary")])],
+  ["score above 1", answer([{ ...finding(5, 16), score: 1.2 }])],
+  ["score not a number", answer([{ ...finding(5, 16), score: "high" }])],
+  ["undeclared source", { ...answer([finding(5, 16)]), recognizers: { "recognizer:other": ["PERSON"] } }],
+  ["type not declared by its source", { ...answer([finding(5, 16)]), recognizers: { "recognizer:example/ner": ["COMPANY"] } }],
+  ["recognizer types not a list", { ...answer([]), recognizers: { "recognizer:example/ner": "PERSON" } }],
 ] as const) {
   test(`a wrong answer is refused as a whole: ${name}`, async (t) => {
     const service = await fakeService(t, (_body, _request, response) => json(response, bad));
@@ -139,7 +156,7 @@ for (const [name, bad] of [
 }
 
 test("a slow service is cut at the timeout of the mode", async (t) => {
-  const service = await fakeService(t, (_body, _request, response) => setTimeout(() => json(response, { version: "v1", findings: [] }), 500));
+  const service = await fakeService(t, (_body, _request, response) => setTimeout(() => json(response, answer([])), 500));
   const recognizer = createHttpRecognizer({ url: service.url, timeouts: { patterns: 50 } });
   const started = performance.now();
   await failsWith(recognizer.analyze("Hi", { mode: "patterns" }), "timeout");
@@ -162,4 +179,11 @@ test("an unknown mode is refused before any request", async (t) => {
   const recognizer = createHttpRecognizer({ url: service.url });
   await assert.rejects(recognizer.analyze("Hi", { mode: "everything" as never }), RangeError);
   assert.equal(service.requests.length, 0);
+});
+
+test("the recognizers of the answer come back with their types", async (t) => {
+  const service = await fakeService(t, (_body, _request, response) =>
+    json(response, { version: "v1", recognizers: { "recognizer:example/ner": ["PERSON", "COMPANY"], "recognizer:EmailRecognizer": ["EMAIL"] }, findings: [] }));
+  const { recognizers } = await createHttpRecognizer({ url: service.url }).analyze("Hi");
+  assert.deepEqual(recognizers, { "recognizer:example/ner": ["PERSON", "COMPANY"], "recognizer:EmailRecognizer": ["EMAIL"] });
 });

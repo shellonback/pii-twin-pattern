@@ -45,6 +45,10 @@ def create_app(build: Callable[[], Analyzer]) -> FastAPI:
             "Analyzed mode=%s chars=%d findings=%d ms=%.1f",
             request.mode, len(request.text), len(findings), (time.perf_counter() - started) * 1000,
         )
-        return {"version": analyzer.version, "findings": [finding.to_json() for finding in findings]}
+        return {
+            "version": analyzer.version,
+            "recognizers": analyzer.recognizers(request.mode),
+            "findings": [finding.to_json() for finding in findings],
+        }
 
     return app

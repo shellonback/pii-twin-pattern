@@ -34,11 +34,13 @@ export type AnalyzeMode = "full" | "patterns";
 /** Findings of the recognizer, with the version that produced them. */
 export interface Analysis {
   version: string;
+  /** Sources used, with the types each can give: a model that knows a type but missed it disagrees. */
+  recognizers: Readonly<Record<string, readonly EntityType[]>>;
   findings: Finding[];
 }
 
-/** How a finding is replaced: a stable code ([[PERSON_14]]) or a plain label ([EMAIL]). */
-export type Treatment = "code" | "label";
+/** How a finding is handled: a stable code ([[PERSON_14]]), a plain label ([EMAIL]) or left in clear. */
+export type Treatment = "code" | "label" | "keep";
 
 /** A replaced span inside the protected text: never the clear value. */
 export interface MaskedSpan {

@@ -88,6 +88,7 @@ export function createHttpRecognizer(options: HttpRecognizerOptions): Recognizer
 function readAnalysis(body: unknown, text: string): Analysis {
   if (!isRecord(body) || !Array.isArray(body.findings)) throw invalid("findings are missing");
   const version = readVersion(body.version);
+  const recognizers = readRecognizers(body.recognizers);
   const offsets = codePointOffsets(text);
   const last = offsets.length - 1;
   const findings = body.findings.map((item: unknown): Finding => {
@@ -99,9 +100,24 @@ function readAnalysis(body: unknown, text: string): Analysis {
     if (typeof type !== "string" || !TYPE_PATTERN.test(type)) throw invalid("a type has the wrong shape");
     if (typeof score !== "number" || !(score >= 0 && score <= 1)) throw invalid("a score is outside 0..1");
     if (typeof source !== "string" || !/^recognizer:.+/.test(source)) throw invalid("a source is not a recognizer");
+    // A source must have declared the type it gives, or agreement could not be told.
+    if (!recognizers[source]?.includes(type)) throw invalid("a finding comes from an undeclared source or type");
     return { start: offsets[from]!, end: offsets[to]!, type, score, source: source as Finding["source"] };
   });
-  return { version, findings };
+  return { version, recognizers, findings };
+}
+
+function readRecognizers(value: unknown): Analysis["recognizers"] {
+  if (!isRecord(value)) throw invalid("recognizers are missing");
+  const recognizers: Record<string, string[]> = {};
+  for (const [source, types] of Object.entries(value)) {
+    if (!/^recognizer:.+/.test(source)) throw invalid("a recognizer name has the wrong shape");
+    if (!Array.isArray(types) || !types.every((type) => typeof type === "string" && TYPE_PATTERN.test(type))) {
+      throw invalid("recognizer types have the wrong shape");
+    }
+    recognizers[source] = [...types];
+  }
+  return recognizers;
 }
 
 function readVersion(value: unknown): string {

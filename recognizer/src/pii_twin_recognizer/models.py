@@ -61,6 +61,10 @@ class NerModel:
         )
         return cls(spec, pipe)
 
+    def declared(self) -> dict[str, list[str]]:
+        """Types this model can give, by source."""
+        return {f"recognizer:{self.spec.name}": sorted(set(self.spec.labels.values()))}
+
     def find(self, text: str) -> list[Finding]:
         if not text.strip():
             return []

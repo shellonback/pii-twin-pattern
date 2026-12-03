@@ -4,6 +4,7 @@ export type * from "./contracts.ts";
 export * from "./config.ts";
 export { buildDictionary, fold, stripLegalForm, type Dictionary } from "./dictionary.ts";
 export { openVault, type Vault, type VaultOptions } from "./vault.ts";
+export { createProtector, type Protection, type Protector, type ProtectorOptions } from "./protect.ts";
 export {
   createHttpRecognizer,
   DEFAULT_TIMEOUTS,

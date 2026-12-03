@@ -9,7 +9,7 @@ export interface Thresholds {
 
 export interface PiiTwinConfig {
   thresholds: Thresholds;
-  /** Treatment per type; undeclared types are labelled. */
+  /** Treatment per type; undeclared types are labelled. "keep" leaves a type in clear, e.g. cities. */
   types: Readonly<Record<EntityType, Treatment>>;
   /** Words never masked, even when found. */
   allowList: readonly string[];
@@ -26,6 +26,8 @@ export interface PiiTwinOptions {
   legalForms?: readonly string[];
 }
 
+const TREATMENTS: readonly Treatment[] = ["code", "label", "keep"];
+
 export const DEFAULT_CONFIG: PiiTwinConfig = {
   thresholds: { cover: 0.5, remember: 0.8 },
   types: { PERSON: "code", COMPANY: "code" },
@@ -41,6 +43,9 @@ export function defineConfig(options: PiiTwinOptions = {}): PiiTwinConfig {
   if (!(cover >= 0 && cover <= remember && remember <= 1)) {
     throw new RangeError(`Invalid thresholds: need 0 <= cover <= remember <= 1, got ${cover} and ${remember}`);
   }
+  for (const [type, treatment] of Object.entries(options.types ?? {})) {
+    if (!TREATMENTS.includes(treatment)) throw new RangeError(`Invalid treatment for ${type}: ${String(treatment)}`);
+  }
   return {
     thresholds,
     types: { ...DEFAULT_CONFIG.types, ...options.types },
@@ -49,11 +54,16 @@ export function defineConfig(options: PiiTwinOptions = {}): PiiTwinConfig {
   };
 }
 
-/** What to do with a finding: ignore it, cover it with a label or replace it with a code. */
-export function treatmentOf(finding: Finding, config: PiiTwinConfig): Treatment | "ignore" {
+/** What to do with a finding: the score decides covering, the agreement of all models decides the code. */
+export function treatmentOf(
+  finding: Pick<Finding, "type" | "score"> & { agreement?: number },
+  config: PiiTwinConfig,
+): Treatment | "ignore" {
   if (finding.score < config.thresholds.cover) return "ignore";
+  const declared = config.types[finding.type] ?? "label";
+  if (declared === "keep") return "keep";
   // A code needs a declared type and high confidence: doubtful values stay out of the vault.
-  if (config.types[finding.type] === "code" && finding.score >= config.thresholds.remember) return "code";
+  if (declared === "code" && (finding.agreement ?? finding.score) >= config.thresholds.remember) return "code";
   return "label";
 }
 

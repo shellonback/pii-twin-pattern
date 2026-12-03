@@ -69,6 +69,10 @@ class PatternFinder:
             registry=registry, nlp_engine=WordSplitter(config.language), supported_languages=[config.language],
         )
 
+    def declared(self) -> dict[str, list[str]]:
+        """Types each pattern can give, by source."""
+        return {f"recognizer:{name}": [kind] for name, kind in self._types.items()}
+
     def find(self, text: str) -> list[Finding]:
         if not self._types or not text:
             return []

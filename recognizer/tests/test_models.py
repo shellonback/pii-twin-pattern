@@ -22,6 +22,11 @@ def test_model_labels_become_pattern_types(tiny_model_dir):
     assert 0 < found.score <= 1
 
 
+def test_a_model_declares_each_configured_type_once(tiny_model_dir):
+    model = tiny(tiny_model_dir, labels={"PER": "PERSON", "B-PER": "PERSON", "ORG": "COMPANY"})
+    assert model.declared() == {"recognizer:example/tiny-ner": ["COMPANY", "PERSON"]}
+
+
 def test_labels_not_in_the_configuration_are_ignored(tiny_model_dir):
     assert tiny(tiny_model_dir, labels={"ORG": "COMPANY"}).find("Call Emma Clarke") == []
 

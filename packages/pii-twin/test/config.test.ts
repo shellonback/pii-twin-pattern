@@ -39,6 +39,24 @@ test("undeclared types are labelled, never coded", () => {
   assert.equal(treatmentOf(finding("IBAN", 0.99), defineConfig()), "label");
 });
 
+test("the code needs agreement, while covering needs one confident finding", () => {
+  const config = defineConfig();
+  assert.equal(treatmentOf({ type: "PERSON", score: 0.95, agreement: 0.6 }, config), "label");
+  assert.equal(treatmentOf({ type: "PERSON", score: 0.95, agreement: 0.8 }, config), "code");
+  assert.equal(treatmentOf({ type: "PERSON", score: 0.4, agreement: 0.9 }, config), "ignore");
+});
+
+test("keep leaves a type in clear once it is found", () => {
+  const config = defineConfig({ types: { LOCATION: "keep" } });
+  assert.equal(treatmentOf(finding("LOCATION", 0.99), config), "keep");
+  assert.equal(treatmentOf(finding("LOCATION", 0.3), config), "ignore");
+  assert.equal(treatmentOf(finding("LOCATION", 0.99), defineConfig()), "label");
+});
+
+test("unknown treatments are refused", () => {
+  assert.throws(() => defineConfig({ types: { LOCATION: "clear" as never } }), RangeError);
+});
+
 test("config version changes with the settings, not with their order", () => {
   const a = defineConfig({ types: { IBAN: "code" }, allowList: ["Acme", "Globex"] });
   const b = defineConfig({ types: { IBAN: "code" }, allowList: ["Globex", "Acme"] });

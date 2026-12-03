@@ -12,6 +12,8 @@ Mode = Literal["full", "patterns"]
 
 
 class Finder(Protocol):
+    def declared(self) -> dict[str, list[str]]: ...
+
     def find(self, text: str) -> list[Finding]: ...
 
 
@@ -32,6 +34,14 @@ class Analyzer:
         # Loads lazy parts (like the email domain list) now, not on the first real request.
         analyzer.analyze("Warm-up text for warm.up@example.com.", "full")
         return analyzer
+
+    def recognizers(self, mode: Mode) -> dict[str, list[str]]:
+        """Sources used in the mode with the types they can give: the library needs them to tell agreement."""
+        declared = dict(self._patterns.declared())
+        if mode == "full":
+            for model in self._models:
+                declared.update(model.declared())
+        return declared
 
     def analyze(self, text: str, mode: Mode) -> list[Finding]:
         findings = self._patterns.find(text)

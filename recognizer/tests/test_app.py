@@ -14,6 +14,9 @@ class FakeFinder:
     def __init__(self, word: str, kind: str, source: str):
         self.word, self.kind, self.source, self.calls = word, kind, source, 0
 
+    def declared(self) -> dict[str, list[str]]:
+        return {self.source: [self.kind]}
+
     def find(self, text: str) -> list[Finding]:
         self.calls += 1
         start = text.find(self.word)
@@ -37,6 +40,7 @@ def test_full_analysis_returns_findings_in_the_library_shape(parts):
     assert response.status_code == 200
     assert response.json() == {
         "version": "abc123def456",
+        "recognizers": {"recognizer:EmailRecognizer": ["EMAIL"], "recognizer:example/ner": ["PERSON"]},
         "findings": [
             {"start": 5, "end": 16, "type": "PERSON", "score": 0.9, "source": "recognizer:example/ner"},
             {"start": 20, "end": 36, "type": "EMAIL", "score": 0.9, "source": "recognizer:EmailRecognizer"},
@@ -50,6 +54,7 @@ def test_patterns_mode_never_calls_the_models(parts):
         model.calls = 0
         response = http.post("/analyze", json={"text": "Call Emma Clarke at emma@example.com", "mode": "patterns"})
     assert [f["type"] for f in response.json()["findings"]] == ["EMAIL"]
+    assert response.json()["recognizers"] == {"recognizer:EmailRecognizer": ["EMAIL"]}
     assert model.calls == 0
 
 
