@@ -1,10 +1,11 @@
 import type { Protected } from "./protected.ts";
-import type { EntityType, Finding, KnownName, Note, Pair, PairVersions } from "./types.ts";
+import type { Analysis, AnalyzeMode, EntityType, KnownName, Note, Pair, PairVersions } from "./types.ts";
 
 /** Finds personal data in a text. */
 export interface Recognizer {
-  analyze(text: string): Promise<Finding[]>;
-  /** Version of models and settings: stored in every pair. */
+  /** The version comes with the findings, so a pair always stores the one that made it. */
+  analyze(text: string, options?: { mode?: AnalyzeMode }): Promise<Analysis>;
+  /** Current version of models and settings, to check the service at start. */
   version(): Promise<string>;
 }
 

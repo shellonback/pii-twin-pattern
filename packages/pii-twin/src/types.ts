@@ -28,6 +28,15 @@ export interface Finding {
   value?: string;
 }
 
+/** "full" runs models and patterns; "patterns" only the patterns, for the final check before sending. */
+export type AnalyzeMode = "full" | "patterns";
+
+/** Findings of the recognizer, with the version that produced them. */
+export interface Analysis {
+  version: string;
+  findings: Finding[];
+}
+
 /** How a finding is replaced: a stable code ([[PERSON_14]]) or a plain label ([EMAIL]). */
 export type Treatment = "code" | "label";
 
