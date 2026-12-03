@@ -1,0 +1,10 @@
+# Only the program goes into the image: configuration and models stay outside.
+*
+!requirements.lock
+!requirements-test.lock
+!pyproject.toml
+!models.example.yaml
+!src/
+!tests/
+**/__pycache__
+**/*.pyc
