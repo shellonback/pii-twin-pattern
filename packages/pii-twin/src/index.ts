@@ -7,6 +7,7 @@ export { openVault, type Vault, type VaultOptions } from "./vault.ts";
 export { createProtector, type Protection, type Protector, type ProtectorOptions } from "./protect.ts";
 export { createGate, DEFAULT_RETRY, GateClosedError, type Gate, type GateAnswer, type GateOptions, type GateRetry, type GateStatus } from "./gate.ts";
 export { VaultIntegrityError } from "./crypto.ts";
+export { AdapterError, createSqlAdapter, type SqlAdapter, type SqlAdapterOptions, type SqlQueries, type SqlQuery, type SqlRow } from "./adapter.ts";
 export { createTwin, DEFAULT_SCHEDULE, type JobReport, type Logger, type Schedule, type Twin, type TwinOptions } from "./twin.ts";
 export {
   createHttpRecognizer,
