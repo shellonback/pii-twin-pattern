@@ -35,6 +35,38 @@ export interface CursorStore {
   set(cursor: string | undefined): Promise<void>;
 }
 
+/** Where a passage through the gate stopped. */
+export type ExitStage = "closed" | "protect" | "provider";
+
+/** One passage through the gate: numbers, codes and a fingerprint, never values. */
+export interface ExitRecord {
+  id: string;
+  /** ISO 8601 timestamp. */
+  createdAt: string;
+  status: "success" | "error";
+  /** Keyed hash of the prompt sent: verifies a sending without keeping it. */
+  promptHash?: string;
+  /** Codes and labels sent, by type. */
+  counts?: Record<EntityType, number>;
+  /** Codes sent in brackets: only these are put back in the answer. */
+  codes?: string[];
+  /** Codes that count also without brackets: sent, and never plain text in the prompt. */
+  bareCodes?: string[];
+  stage?: ExitStage;
+  reason?: string;
+}
+
+/** Register of what left through the gate, kept in the vault. */
+export interface ExitLog {
+  /** Records a prompt the AI service accepted; returns the record id. */
+  sent(entry: { prompt: string; counts: Record<EntityType, number>; codes: string[]; bareCodes: string[] }): Promise<string>;
+  /** Records a passage that stopped before or at the AI service. */
+  failed(entry: { stage: ExitStage; reason: string }): Promise<string>;
+  get(id: string): Promise<ExitRecord | undefined>;
+  /** Most recent first. */
+  list(options?: { limit?: number; offset?: number }): Promise<ExitRecord[]>;
+}
+
 /** Notes of the adopting project, implemented by its adapter. */
 export interface NoteSource {
   get(id: string): Promise<Note | undefined>;

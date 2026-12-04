@@ -1,5 +1,5 @@
 import type { PiiTwinConfig } from "./config.ts";
-import type { CodeStore, Provider } from "./contracts.ts";
+import type { CodeStore, ExitLog, ExitStage, Provider } from "./contracts.ts";
 import { VaultIntegrityError } from "./crypto.ts";
 import { fold } from "./dictionary.ts";
 import type { Protected } from "./protected.ts";
@@ -18,6 +18,8 @@ export const DEFAULT_RETRY: GateRetry = { every: 60_000, warnAfter: 3, questionT
 export interface GateOptions {
   twin: Twin;
   codes: CodeStore;
+  /** Register of what left: usually the vault's. */
+  exits: ExitLog;
   provider: Provider;
   config: PiiTwinConfig;
   /** The project's instructions to the AI service; they pass the final check too. */
@@ -41,13 +43,17 @@ export interface GateStatus {
 export interface GateAnswer {
   /** The answer with the values back in clear. */
   answer: string;
-  /** What was sent: only codes and labels, safe to keep in an audit log. */
+  /** What was sent: only codes and labels. */
   prompt: Protected;
+  /** Id of the record in the exit register. */
+  exit: string;
 }
 
 export interface Gate {
   /** Protects the question, adds the notes' pairs, checks everything and sends it; the answer comes back in clear. */
   ask(question: string, options?: { notes?: readonly string[] }): Promise<GateAnswer>;
+  /** Puts back the values of an answer that arrives later, checked against the record of its sending. */
+  reveal(answer: string, exit: string): Promise<string>;
   status(): GateStatus;
   /** Stops the attempts to reopen. */
   close(): void;
@@ -62,13 +68,15 @@ export class GateClosedError extends Error {
 }
 
 const CODE_IN_TEXT = /\[\[([A-Z][A-Z0-9_]*_\d+)\]\]/g;
+const MASK_IN_TEXT = /\[\[([A-Z][A-Z0-9_]*)_\d+\]\]|\[([A-Z][A-Z0-9_]*)\]/g;
+const BARE_CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\d+\b/g;
 // Brackets single or double, with spaces, "-", "_" or nothing before the number; or a bare upper-case code.
 const CODE_IN_ANSWER = /\[{1,2}\s*([A-Za-z][A-Za-z _-]*?)[\s_-]*(\d+)\s*\]{1,2}|\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)_(\d+)\b/g;
 const CODE_NOTICE = "Values in [[double brackets]] are hidden: write them exactly as given.";
 
 /** The only way out to the external service. */
 export function createGate(options: GateOptions): Gate {
-  const { twin, codes, provider, config } = options;
+  const { twin, codes, exits, provider, config } = options;
   const logger = options.logger ?? console;
   const retry = { ...DEFAULT_RETRY, ...options.retry };
   for (const [name, value] of Object.entries(retry)) {
@@ -151,18 +159,45 @@ export function createGate(options: GateOptions): Gate {
     return values;
   }
 
-  /** Puts back the values of codes sent in this prompt; anything else stays as written. */
-  async function reveal(answer: string, sent: Map<string, string>, prompt: string): Promise<string> {
+  /** Records a passage that stopped; a failing register is logged, never hidden. */
+  async function failed(stage: ExitStage, error: unknown): Promise<void> {
+    const reason = error instanceof Error ? error.message : String(error);
+    await exits.failed({ stage, reason }).catch((logError: unknown) =>
+      logger.error(`Exit register failed: ${logError instanceof Error ? logError.message : String(logError)}`));
+  }
+
+  /** Numbers, codes and fingerprint of a prompt: what the register keeps. */
+  function receipt(prompt: string) {
+    // A code counts once per value, like "2 people"; a label has no value, so each one counts.
+    const counts: Record<string, number> = {};
+    const seen = new Set<string>();
+    for (const match of prompt.matchAll(MASK_IN_TEXT)) {
+      if (match[1] !== undefined && seen.has(match[0])) continue;
+      seen.add(match[0]);
+      const type = match[1] ?? match[2]!;
+      counts[type] = (counts[type] ?? 0) + 1;
+    }
+    const sentCodes = [...new Set([...prompt.matchAll(CODE_IN_TEXT)].map((match) => match[1]!))];
     // A bare code already written in the prompt is plain text (e.g. a user named PERSON_3), not a code.
-    const literal = prompt.replace(CODE_IN_TEXT, " ");
+    const literal = new Set(prompt.replace(CODE_IN_TEXT, " ").match(BARE_CODE) ?? []);
+    return { prompt, counts, codes: sentCodes, bareCodes: sentCodes.filter((code) => !literal.has(code)) };
+  }
+
+  /** Puts back only the codes of the record; anything else stays as written. */
+  async function reveal(answer: string, exit: string): Promise<string> {
+    const record = await exits.get(exit);
+    if (record?.status !== "success") throw new Error("No successful sending with this exit id");
+    const inBrackets = new Set(record.codes);
+    const bare = new Set(record.bareCodes);
     let output = "";
     let position = 0;
     for (const match of answer.matchAll(CODE_IN_ANSWER)) {
-      const bare = match[3] !== undefined;
-      const type = bare ? match[3]! : match[1]!.trim().toUpperCase().replace(/[\s-]+/gu, "_");
-      const code = `${type}_${Number(bare ? match[4] : match[2])}`;
-      const value = sent.get(code);
-      if (value === undefined || (bare && new RegExp(`\\b${code}\\b`).test(literal))) continue;
+      const isBare = match[3] !== undefined;
+      const type = isBare ? match[3]! : match[1]!.trim().toUpperCase().replace(/[\s-]+/gu, "_");
+      const code = `${type}_${Number(isBare ? match[4] : match[2])}`;
+      if (!(isBare ? bare : inBrackets).has(code)) continue;
+      const value = await codes.valueOf(code);
+      if (value === undefined) continue;
       output += answer.slice(position, match.index) + value;
       position = match.index + match[0].length;
     }
@@ -171,12 +206,14 @@ export function createGate(options: GateOptions): Gate {
 
   return {
     async ask(question, { notes = [] } = {}) {
-      if (closed) throw new GateClosedError(closed.reason);
-      // Not ready yet: one refresh now, so the gate opens at once or closes with the real reason.
-      if (!twin.ready()) await twin.refresh().catch((error: unknown) => Promise.reject(shut(error)));
+      if (closed) {
+        await failed("closed", closed.reason);
+        throw new GateClosedError(closed.reason);
+      }
       let prompt: Protected;
-      let sent: Map<string, string>;
       try {
+        // Not ready yet: one refresh now, so the gate opens at once or closes with the real reason.
+        if (!twin.ready()) await twin.refresh();
         // The question is new text, never seen by the job: it runs the models like a note.
         const asked = await twin.protect(question, { mode: "full", timeout: retry.questionTimeout });
         const pairs = [];
@@ -197,16 +234,33 @@ export function createGate(options: GateOptions): Gate {
         const checked = await twin.protect(composed, { mode: "patterns" });
         if (checked.spans.length > 0) logger.warn(`Final check covered ${checked.spans.length} more values before sending`);
         prompt = checked.text;
-        sent = await valuesOf(prompt);
       } catch (error) {
+        await failed("protect", error);
         throw shut(error);
       }
 
-      const answer = await provider.complete(prompt);
+      let answer: string;
       try {
-        return { answer: await reveal(answer, sent, prompt), prompt };
+        answer = await provider.complete(prompt);
+      } catch (error) {
+        await failed("provider", error);
+        throw error;
+      }
+      try {
+        // Recorded only once the AI service accepted it; the record then checks the answer.
+        const exit = await exits.sent(receipt(prompt));
+        return { answer: await reveal(answer, exit), prompt, exit };
       } catch (error) {
         throw shut(error);
+      }
+    },
+
+    async reveal(answer, exit) {
+      try {
+        return await reveal(answer, exit);
+      } catch (error) {
+        if (error instanceof VaultIntegrityError) throw shut(error);
+        throw error;
       }
     },
 

@@ -89,7 +89,7 @@ async function setup(
   });
   const provider = fakeProvider(options.answer);
   const gate = createGate({
-    twin, codes, provider: provider.provider, config, logger: log.logger, retry: options.retry ?? {},
+    twin, codes, exits: vault.exits, provider: provider.provider, config, logger: log.logger, retry: options.retry ?? {},
     ...(options.instructions ? { instructions: options.instructions } : {}),
   });
   t.after(() => gate.close());
@@ -276,7 +276,7 @@ test("before the first refresh the gate is closed, and the first question tries 
     notes: { get: async () => undefined, changedSince: async (cursor) => ({ notes: [], cursor }) },
     names: { names: async () => [], allowList: async () => [] },
   });
-  const gate = createGate({ twin, codes: vault.codes, provider: fakeProvider().provider, config, logger: memoryLogger().logger, retry: { every: 20 } });
+  const gate = createGate({ twin, codes: vault.codes, exits: vault.exits, provider: fakeProvider().provider, config, logger: memoryLogger().logger, retry: { every: 20 } });
   t.after(() => gate.close());
   assert.equal(gate.status().open, false);
   // The first question tries a refresh at once.
@@ -294,7 +294,7 @@ test("a recognizer down before the first refresh closes the gate with the real r
     notes: { get: async () => undefined, changedSince: async (cursor) => ({ notes: [], cursor }) },
     names: { names: async () => [], allowList: async () => [] },
   });
-  const gate = createGate({ twin, codes: vault.codes, provider: fakeProvider().provider, config, logger: memoryLogger().logger, retry: { every: 20 } });
+  const gate = createGate({ twin, codes: vault.codes, exits: vault.exits, provider: fakeProvider().provider, config, logger: memoryLogger().logger, retry: { every: 20 } });
   t.after(() => gate.close());
   await assert.rejects(gate.ask("Hi"), /gate is closed: Recognizer unreachable/);
   fake.control.down = false;
@@ -309,4 +309,53 @@ test("logs never carry values", async (t) => {
   await gate.ask("Did Emma Clarke call?").catch(() => undefined);
   await sleep(30);
   assert.ok(!lines.some((line) => /Emma/.test(line)), lines.join("\n"));
+});
+
+test("a successful sending leaves numbers, codes and a fingerprint in the register, never values", async (t) => {
+  const { gate, vault } = await setup(t, {
+    pieces: PEOPLE,
+    notes: { n1: "Emma Clarke called from emma@example.com. Ticket by user PERSON_1." },
+  });
+  const { exit } = await gate.ask("Did Emma call back?", { notes: ["n1"] });
+  const record = await vault.exits.get(exit);
+  assert.equal(record?.status, "success");
+  assert.deepEqual(record?.counts, { PERSON: 1, EMAIL: 1, NAME: 1 });
+  assert.deepEqual(record?.codes, ["PERSON_1", "NAME_1"]);
+  // PERSON_1 is also plain text in the note: written bare in the answer, it stays as it is.
+  assert.deepEqual(record?.bareCodes, ["NAME_1"]);
+  assert.match(record!.promptHash!, /^[0-9a-f]{64}$/);
+  assert.ok(!/Emma|emma@/.test(JSON.stringify(record)));
+});
+
+test("failures are registered with their stage and reason, and nothing of the prompt", async (t) => {
+  const failing = { fail: false };
+  const { gate, vault, control } = await setup(t, {
+    pieces: PEOPLE,
+    retry: { every: 1000 },
+    answer: () => {
+      if (failing.fail) throw new Error("Service unavailable");
+      return "OK";
+    },
+  });
+  failing.fail = true;
+  await gate.ask("Did Emma Clarke call?").catch(() => undefined);
+  failing.fail = false;
+  control.down = true;
+  await gate.ask("Did Emma Clarke call?").catch(() => undefined);
+  await gate.ask("Did Emma Clarke call?").catch(() => undefined);
+  const records = await vault.exits.list();
+  assert.deepEqual(records.map((r) => [r.status, r.stage, r.reason]), [
+    ["error", "closed", "Recognizer unreachable"],
+    ["error", "protect", "Recognizer unreachable"],
+    ["error", "provider", "Service unavailable"],
+  ]);
+  assert.ok(records.every((r) => r.promptHash === undefined && r.codes === undefined));
+});
+
+test("an answer that arrives later is revealed against the record of its sending", async (t) => {
+  const { gate, vault } = await setup(t, { pieces: PEOPLE, notes: { n1: "Emma Clarke called." } });
+  const { exit } = await gate.ask("Who called?", { notes: ["n1"] });
+  await vault.codes.codeFor("PERSON", "Noah Fischer");
+  assert.equal(await gate.reveal("Call [[PERSON_1]], not [[PERSON_2]].", exit), "Call Emma Clarke, not [[PERSON_2]].");
+  await assert.rejects(gate.reveal("Call [[PERSON_1]]", "missing"), /No successful sending/);
 });

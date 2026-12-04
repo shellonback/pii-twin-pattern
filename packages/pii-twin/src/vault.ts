@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { PiiTwinConfig } from "./config.ts";
-import type { CodeStore, CursorStore, PairStore, RememberedNames } from "./contracts.ts";
+import type { CodeStore, CursorStore, ExitLog, ExitRecord, ExitStage, PairStore, RememberedNames } from "./contracts.ts";
 import { decrypt, deriveKeys, encrypt, fingerprint, type VaultKeys } from "./crypto.ts";
 import { fold, stripLegalForm } from "./dictionary.ts";
 import { seal } from "./protected.ts";
@@ -20,6 +21,7 @@ export interface Vault {
   pairs: PairStore;
   remembered: RememberedNames;
   cursor: CursorStore;
+  exits: ExitLog;
   /** Keyed hash of a source text, to notice when the note changes. */
   hashSource(text: string): string;
   close(): void;
@@ -37,6 +39,9 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, text TEXT NOT NULL, spans TEXT NOT NULL,
     recognizer_version TEXT NOT NULL, config_version TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS pairs_versions ON pairs (recognizer_version, config_version);
+  CREATE TABLE IF NOT EXISTS exits (
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, status TEXT NOT NULL, prompt_hash TEXT, counts TEXT,
+    codes TEXT, bare_codes TEXT, stage TEXT, reason TEXT);
 `;
 
 /** Opens the vault, creating its tables the first time. */
@@ -134,11 +139,34 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     },
   };
 
+  const exits: ExitLog = {
+    async sent({ prompt, counts, codes: sentCodes, bareCodes }) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO exits (id, created_at, status, prompt_hash, counts, codes, bare_codes) VALUES (?, ?, 'success', ?, ?, ?, ?)").run(
+        id, now(), fingerprint(keys.fingerprint, "prompt", prompt), JSON.stringify(counts), JSON.stringify(sentCodes), JSON.stringify(bareCodes));
+      return id;
+    },
+    async failed({ stage, reason }) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO exits (id, created_at, status, stage, reason) VALUES (?, ?, 'error', ?, ?)").run(id, now(), stage, reason);
+      return id;
+    },
+    async get(id) {
+      const row = db.prepare("SELECT * FROM exits WHERE id = ?").get(id) as ExitRow | undefined;
+      return row ? toExit(row) : undefined;
+    },
+    async list({ limit = 50, offset = 0 } = {}) {
+      const rows = db.prepare("SELECT * FROM exits ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as ExitRow[];
+      return rows.map(toExit);
+    },
+  };
+
   return {
     codes,
     pairs,
     remembered,
     cursor,
+    exits,
     hashSource: (text) => fingerprint(keys.fingerprint, "source", text),
     close: () => db.close(),
   };
@@ -153,6 +181,29 @@ type PairRow = {
   config_version: string;
   created_at: string;
 };
+
+type ExitRow = {
+  id: string;
+  created_at: string;
+  status: "success" | "error";
+  prompt_hash: string | null;
+  counts: string | null;
+  codes: string | null;
+  bare_codes: string | null;
+  stage: ExitStage | null;
+  reason: string | null;
+};
+
+function toExit(row: ExitRow): ExitRecord {
+  const record: ExitRecord = { id: row.id, createdAt: row.created_at, status: row.status };
+  if (row.prompt_hash !== null) record.promptHash = row.prompt_hash;
+  if (row.counts !== null) record.counts = JSON.parse(row.counts) as Record<string, number>;
+  if (row.codes !== null) record.codes = JSON.parse(row.codes) as string[];
+  if (row.bare_codes !== null) record.bareCodes = JSON.parse(row.bare_codes) as string[];
+  if (row.stage !== null) record.stage = row.stage;
+  if (row.reason !== null) record.reason = row.reason;
+  return record;
+}
 
 type RememberedRow = {
   fingerprint: string;

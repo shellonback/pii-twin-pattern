@@ -162,3 +162,17 @@ test("encrypted values fail with the wrong key, changed bytes or another row", (
   changed[changed.length - 1] = (changed[changed.length - 1] ?? 0) ^ 1;
   assert.throws(() => decrypt(keys.encrypt, changed, "PERSON_1"));
 });
+
+test("the exit register keeps the prompt only as a fingerprint, newest first", withFile(async (path) => {
+  const vault = openVault({ path, key, config });
+  const first = await vault.exits.sent({ prompt: "Call [[PERSON_1]]", counts: { PERSON: 1 }, codes: ["PERSON_1"], bareCodes: ["PERSON_1"] });
+  const second = await vault.exits.failed({ stage: "provider", reason: "Service unavailable" });
+  const record = await vault.exits.get(first);
+  assert.equal(record?.promptHash?.length, 64);
+  assert.deepEqual(record?.codes, ["PERSON_1"]);
+  assert.deepEqual((await vault.exits.list()).map((r) => r.id), [second, first]);
+  assert.deepEqual(await vault.exits.list({ limit: 1, offset: 1 }).then((r) => r.map((x) => x.id)), [first]);
+  assert.equal(await vault.exits.get("missing"), undefined);
+  vault.close();
+  assert.equal(readFileSync(path).toString("latin1").includes("Call [[PERSON_1]]"), false);
+}));
