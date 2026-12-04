@@ -1,5 +1,5 @@
-# Standard recognizer configuration.
-# Copy it to models.yaml (kept out of git) and replace the placeholders with the project's models.
+# Standard recognizer configuration, ready for English texts.
+# Copy it to models.yaml (kept out of git) and adapt models, language and patterns to the project.
 # Any change to the models, the patterns or the language changes the version: old pairs are regenerated.
 
 # Language of the texts, used to split them into words for the patterns' context.
@@ -7,25 +7,25 @@
 language: en
 
 models:
-  # Main model: covers all entity types.
-  - name: <organization>/<ner-model>     # token-classification model on the Hugging Face Hub
-    revision: <commit-hash>              # full 40-character commit hash, never a branch
-    labels:                              # model labels → pattern types; other labels are ignored
+  # Main model: an English NER model for people, companies and places.
+  - name: dslim/distilbert-NER                         # token-classification model on the Hugging Face Hub
+    revision: dfa2838a127384aabb82ed7719e16dab84c42a2a  # full 40-character commit hash, never a branch
+    labels:                                            # model labels → pattern types; other labels are ignored
       PER: PERSON
       ORG: COMPANY
       LOC: LOCATION
-    window: 512                          # tokens read at a time
-    overlap: 64                          # tokens repeated between two windows
-    # allow_pickle: true                 # only for trusted models without safetensors: pickle files can run code
+    window: 512                                        # tokens read at a time
+    overlap: 64                                        # tokens repeated between two windows
+    # allow_pickle: true                               # only for trusted models without safetensors: pickle files can run code
 
-  # Additional model.
-  - name: <organization>/<second-ner-model>
-    revision: <commit-hash>
-    labels:
-      PER: PERSON
-      ORG: COMPANY
-    window: 512
-    overlap: 64
+  # Additional model, e.g. one for the project's language or only for the hardest types.
+  # - name: <organization>/<second-ner-model>
+  #   revision: <commit-hash>
+  #   labels:
+  #     PER: PERSON
+  #     ORG: COMPANY
+  #   window: 512
+  #   overlap: 64
 
 # Presidio pattern recognizers: enable only those that fit the project's countries and data.
 # Names are Presidio classes; options are passed to the class as they are.

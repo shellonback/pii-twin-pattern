@@ -35,10 +35,11 @@ def test_a_valid_configuration_is_read():
     assert config.patterns[0].options == {}
 
 
-def test_the_example_file_has_the_expected_shape():
-    # The example keeps placeholders, so only its revision check fails.
-    with pytest.raises(ConfigError, match="commit hash"):
-        load_config(Path(__file__).parent.parent / "models.example.yaml")
+def test_the_example_file_is_a_valid_configuration():
+    config = load_config(Path(__file__).parent.parent / "models.example.yaml")
+    assert len(config.models) == 1
+    assert set(config.models[0].labels.values()) == {"PERSON", "COMPANY", "LOCATION"}
+    assert config.patterns
 
 
 @pytest.mark.parametrize(

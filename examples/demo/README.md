@@ -10,7 +10,7 @@ A local sidecar that shows the whole path of the data: the project's notes are p
 
 Requirements: Node ≥ 22.18 and Docker.
 
-1. Configure the recognizer: copy `recognizer/models.example.yaml` to `recognizer/models.yaml` and set the project's models.
+1. Configure the recognizer: copy `recognizer/models.example.yaml` to `recognizer/models.yaml`. The standard configuration already fits the demo's English test set.
 
 2. Build the recognizer image and download the models once (the only step that goes online):
 
