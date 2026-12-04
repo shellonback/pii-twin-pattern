@@ -6,6 +6,7 @@ import { defineConfig, type PiiTwinOptions } from "../src/config.ts";
 import type { CodeStore, NoteSource, Provider, Recognizer } from "../src/contracts.ts";
 import { VaultIntegrityError } from "../src/crypto.ts";
 import { createGate, GateClosedError, type GateRetry } from "../src/gate.ts";
+import { createMockProvider } from "../src/mock.ts";
 import type { Protected } from "../src/protected.ts";
 import { RecognizerError } from "../src/recognizer.ts";
 import { createTwin, type Logger } from "../src/twin.ts";
@@ -71,6 +72,7 @@ async function setup(
     instructions?: string;
     retry?: Partial<GateRetry>;
     codes?: (codes: CodeStore) => CodeStore;
+    provider?: Provider;
   } = {},
 ) {
   const config = defineConfig(options.config);
@@ -89,7 +91,7 @@ async function setup(
   });
   const provider = fakeProvider(options.answer);
   const gate = createGate({
-    twin, codes, exits: vault.exits, provider: provider.provider, config, logger: log.logger, retry: options.retry ?? {},
+    twin, codes, exits: vault.exits, provider: options.provider ?? provider.provider, config, logger: log.logger, retry: options.retry ?? {},
     ...(options.instructions ? { instructions: options.instructions } : {}),
   });
   t.after(() => gate.close());
@@ -121,6 +123,15 @@ test("only codes and labels leave, and the answer comes back in clear", async (t
   assert.ok(!/Emma|emma@/.test(prompt), prompt);
   assert.match(prompt, /Notes:\n\[1\] \[\[PERSON_1\]\] asked for the contract, write to \[EMAIL\]/);
   assert.match(prompt, /Question: What does \[\[PERSON_1\]\] need\?/);
+});
+
+test("the mock provider sends the prompt back, so the answer shows it with the real names", async (t) => {
+  const { gate } = await setup(t, { pieces: PEOPLE, notes: { n1: "Emma Clarke met Liam Bluefin, write to emma@example.com" }, provider: createMockProvider() });
+  const { answer, prompt } = await gate.ask("What did they agree?", { notes: ["n1"] });
+  assert.ok(!/Emma|Liam/.test(prompt), prompt);
+  assert.match(answer, /^Mock answer\. Prompt received:/);
+  // Codes come back as names; labels stay labels, since nothing records what they hid.
+  assert.match(answer, /\[1\] Emma Clarke met Liam Bluefin, write to \[EMAIL\]/);
 });
 
 test("the question runs the models with its own timeout, the final check only the patterns", async (t) => {

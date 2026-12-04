@@ -4,11 +4,11 @@ import { join } from "node:path";
 import {
   createGate,
   createHttpRecognizer,
+  createMockProvider,
   createTwin,
   defineConfig,
   GateClosedError,
   openVault,
-  type Provider,
 } from "@shellonback/pii-twin";
 import { openProjectAdapter } from "./adapter.ts";
 import { PROJECT_DB, seed } from "./seed.ts";
@@ -37,7 +37,7 @@ const recognizer = createHttpRecognizer({ url: recognizerUrl });
 const twin = createTwin({ config, vault, recognizer, notes: project.notes, names: project.names });
 
 // Mock of the AI service: the demo shows what would leave, without sending it anywhere.
-const provider: Provider = { complete: async () => "Here is the answer from the external service." };
+const provider = createMockProvider();
 const gate = createGate({
   twin,
   codes: vault.codes,
