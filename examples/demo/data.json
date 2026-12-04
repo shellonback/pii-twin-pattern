@@ -1,0 +1,119 @@
+{
+  "registry": [
+    {
+      "value": "Bluefin Logistics Ltd",
+      "type": "COMPANY"
+    },
+    {
+      "value": "Harbor Freight GmbH",
+      "type": "COMPANY"
+    },
+    {
+      "value": "Liam Carter",
+      "type": "PERSON"
+    },
+    {
+      "value": "Ava",
+      "type": "PERSON"
+    }
+  ],
+  "allowList": [
+    "ISO",
+    "IBAN",
+    "Monday",
+    "Acme Cloud"
+  ],
+  "notes": [
+    {
+      "id": "n1",
+      "text": "Call 😀 with Emma Clarke of Bluefin Logistics about the ISO audit. Her email is emma.clarke@example.com.",
+      "hidden": [
+        "Emma Clarke",
+        "Bluefin Logistics",
+        "emma.clarke@example.com"
+      ],
+      "kept": [
+        "ISO"
+      ]
+    },
+    {
+      "id": "n2",
+      "text": "Emma confirmed the delivery on Monday. Send Emma the signed contract.",
+      "hidden": [
+        "Emma"
+      ],
+      "kept": [
+        "Monday"
+      ]
+    },
+    {
+      "id": "n3",
+      "text": "Liam Bluefin from Harbor Freight GmbH asked for a quote on 40 pallets.",
+      "hidden": [
+        "Liam Bluefin",
+        "Harbor Freight GmbH"
+      ],
+      "kept": []
+    },
+    {
+      "id": "n4",
+      "text": "Meeting with Oliver Paris in Berlin. His number is +44 20 7946 0958.",
+      "hidden": [
+        "Oliver Paris",
+        "+44 20 7946 0958"
+      ],
+      "kept": []
+    },
+    {
+      "id": "n5",
+      "text": "Emma Brooks called twice about the invoice from Bluefin Logistics Ltd.",
+      "hidden": [
+        "Emma Brooks",
+        "Bluefin Logistics Ltd"
+      ],
+      "kept": []
+    },
+    {
+      "id": "n6",
+      "text": "Ava from Acme Cloud support reopened ticket PERSON_7 for Liam Carter.",
+      "hidden": [
+        "Ava",
+        "Liam Carter"
+      ],
+      "kept": [
+        "Acme Cloud",
+        "PERSON_7"
+      ]
+    },
+    {
+      "id": "n7",
+      "text": "BLUEFIN LOGISTICS shipped the order; Liam Carter signed the delivery note.",
+      "hidden": [
+        "BLUEFIN LOGISTICS",
+        "Liam Carter"
+      ],
+      "kept": []
+    },
+    {
+      "id": "n8",
+      "text": "Payment from Noah Fischer received on IBAN GB82 WEST 1234 5698 7654 32.",
+      "hidden": [
+        "Noah Fischer",
+        "GB82 WEST 1234 5698 7654 32"
+      ],
+      "kept": [
+        "IBAN"
+      ]
+    },
+    {
+      "id": "n9",
+      "text": "Emma Clarke and Emma Brooks will join the call; Clarke will present the slides.",
+      "hidden": [
+        "Emma Clarke",
+        "Emma Brooks",
+        "Clarke"
+      ],
+      "kept": []
+    }
+  ]
+}

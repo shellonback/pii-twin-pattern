@@ -176,3 +176,22 @@ test("the exit register keeps the prompt only as a fingerprint, newest first", w
   vault.close();
   assert.equal(readFileSync(path).toString("latin1").includes("Call [[PERSON_1]]"), false);
 }));
+
+test("codes and pairs can be listed by the project's backend, newest first", async () => {
+  const vault = memory();
+  await vault.codes.codeFor("PERSON", "Emma Clarke");
+  await vault.codes.codeFor("COMPANY", "Bluefin Logistics Ltd");
+  await vault.remembered.add({ value: "Emma Clarke", type: "PERSON" });
+  const listed = await vault.codes.list();
+  assert.deepEqual(listed.map((c) => [c.code, c.type, c.value, c.remembered]), [
+    ["COMPANY_1", "COMPANY", "Bluefin Logistics Ltd", false],
+    ["PERSON_1", "PERSON", "Emma Clarke", true],
+  ]);
+  assert.deepEqual((await vault.codes.list({ limit: 1, offset: 1 })).map((c) => c.code), ["PERSON_1"]);
+  const pair = (id: string): Pair => ({
+    id, sourceHash: vault.hashSource(id), text: seal(`Note ${id}`), spans: [], versions: { recognizer: "r1", config: "c1" }, createdAt: "2026-12-04T10:00:00.000Z",
+  });
+  await vault.pairs.save(pair("a"));
+  await vault.pairs.save(pair("b"));
+  assert.deepEqual((await vault.pairs.list()).map((p) => p.id), ["b", "a"]);
+});

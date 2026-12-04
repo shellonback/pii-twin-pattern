@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PII Twin demo</title>
+<style>
+  :root { --ink: #1d2433; --muted: #6b7385; --line: #e3e6ec; --bg: #f6f7f9; --code: #e8efff; --code-ink: #2b4fb8; --label: #fff1dc; --label-ink: #9a5b00; --ok: #1f7a4a; --err: #b42318; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 24px; padding: 14px 24px; background: #fff; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; }
+  nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; font: inherit; color: var(--muted); cursor: pointer; }
+  nav button.active { background: var(--bg); color: var(--ink); font-weight: 600; }
+  #status { margin-left: auto; font-size: 13px; color: var(--muted); }
+  #status.closed { color: var(--err); }
+  main { padding: 24px; max-width: 1300px; margin: 0 auto; }
+  .hidden { display: none; }
+  .ask { display: grid; grid-template-columns: minmax(280px, 1fr) 2fr; gap: 24px; align-items: start; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  textarea { width: 100%; min-height: 110px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; resize: vertical; }
+  .send { margin-top: 10px; padding: 8px 18px; border: 0; border-radius: 8px; background: var(--ink); color: #fff; font: inherit; cursor: pointer; }
+  .send:disabled { opacity: .5; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13.5px/1.6 ui-monospace, monospace; }
+  .c { background: var(--code); color: var(--code-ink); border-radius: 4px; padding: 0 3px; }
+  .l { background: var(--label); color: var(--label-ink); border-radius: 4px; padding: 0 3px; }
+  .badge { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; color: #fff; }
+  .success { background: var(--ok); } .error { background: var(--err); }
+  .chips span { display: inline-block; margin: 6px 6px 0 0; padding: 2px 10px; border-radius: 999px; background: var(--bg); font-size: 13px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .stack > * + * { margin-top: 16px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
+  th { background: var(--bg); font-size: 12px; text-transform: uppercase; color: var(--muted); }
+  td.mono { font-family: ui-monospace, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PII Twin demo</h1>
+  <nav>
+    <button data-tab="ask" class="active">Ask</button>
+    <button data-tab="codes">Codes</button>
+    <button data-tab="pairs">Pairs</button>
+    <button data-tab="register">Register</button>
+  </nav>
+  <span id="status">…</span>
+</header>
+
+<main>
+  <section id="ask" class="ask">
+    <div class="card">
+      <h2>Question</h2>
+      <textarea id="question" placeholder="Ask about the notes"></textarea>
+      <button id="send" class="send">Send</button>
+      <p id="notes" class="muted"></p>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h2>Prompt sent to the AI service</h2>
+        <pre id="prompt" class="muted">The protected prompt appears here.</pre>
+      </div>
+      <div class="card">
+        <h2>Exit register</h2>
+        <div id="exit" class="muted">The record of the sending appears here.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="codes" class="hidden">
+    <table><thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Remembered</th><th>Created</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="pairs" class="hidden">
+    <table><thead><tr><th>Note</th><th>Protected text</th><th>Versions</th><th>Created</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="register" class="hidden">
+    <table><thead><tr><th>Time</th><th>Status</th><th>Sent</th><th>Codes</th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const time = (iso) => new Date(iso).toLocaleString();
+  // Codes in blue, labels in orange: what replaced the personal data.
+  const marked = (text) => escape(text)
+    .replace(/\[\[[A-Z][A-Z0-9_]*_\d+\]\]/g, (m) => `<span class="c">${m}</span>`)
+    .replace(/(?<!\[)\[[A-Z][A-Z0-9_]*\](?!\])/g, (m) => `<span class="l">${m}</span>`);
+  const counts = (record) => Object.entries(record.counts ?? {}).map(([type, n]) => `<span>${n} ${escape(type)}</span>`).join("");
+
+  function exitCard(record) {
+    if (!record) return '<span class="muted">No record.</span>';
+    if (record.status === "error") {
+      return `<span class="badge error">error</span> <span class="muted">${escape(record.stage)}: ${escape(record.reason)}</span>`;
+    }
+    return `<span class="badge success">success</span> <span class="muted">${time(record.createdAt)}</span><div class="chips">${counts(record)}</div>`;
+  }
+
+  async function ask() {
+    const question = $("#question").value.trim();
+    if (!question) return;
+    $("#send").disabled = true;
+    try {
+      const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }) });
+      const body = await response.json();
+      $("#notes").textContent = body.notes?.length ? `Notes found by the project: ${body.notes.join(", ")}` : "No note found by the project.";
+      $("#prompt").className = response.ok ? "" : "muted";
+      $("#prompt").innerHTML = response.ok ? marked(body.prompt) : `Nothing was sent: ${escape(body.error)}`;
+      const exit = body.exitId ? await (await fetch(`/api/exits/${encodeURIComponent(body.exitId)}`)).json() : undefined;
+      $("#exit").innerHTML = exitCard(exit);
+    } finally {
+      $("#send").disabled = false;
+      status();
+    }
+  }
+
+  const loaders = {
+    async codes() {
+      const rows = await (await fetch("/api/codes")).json();
+      $("#codes tbody").innerHTML = rows.map((r) =>
+        `<tr><td class="mono">[[${escape(r.code)}]]</td><td>${escape(r.type)}</td><td>${escape(r.value)}</td><td>${r.remembered ? "yes" : "no"}</td><td>${time(r.createdAt)}</td></tr>`).join("");
+    },
+    async pairs() {
+      const rows = await (await fetch("/api/pairs")).json();
+      $("#pairs tbody").innerHTML = rows.map((r) =>
+        `<tr><td class="mono">${escape(r.id)}</td><td><pre>${marked(r.text)}</pre></td><td class="mono">${escape(r.versions.recognizer)} / ${escape(r.versions.config)}</td><td>${time(r.createdAt)}</td></tr>`).join("");
+    },
+    async register() {
+      const rows = await (await fetch("/api/exits")).json();
+      $("#register tbody").innerHTML = rows.map((r) => r.status === "success"
+        ? `<tr><td>${time(r.createdAt)}</td><td><span class="badge success">success</span></td><td class="chips">${counts(r)}</td><td class="mono">${escape((r.codes ?? []).join(", "))}</td></tr>`
+        : `<tr><td>${time(r.createdAt)}</td><td><span class="badge error">error</span></td><td colspan="2" class="muted">${escape(r.stage)}: ${escape(r.reason)}</td></tr>`).join("");
+    },
+  };
+
+  async function status() {
+    const { gate } = await (await fetch("/api/status")).json();
+    $("#status").textContent = gate.open ? "Gate open" : `Gate closed: ${gate.reason}`;
+    $("#status").className = gate.open ? "" : "closed";
+  }
+
+  document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b === button));
+    document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== button.dataset.tab));
+    loaders[button.dataset.tab]?.();
+  }));
+  $("#send").addEventListener("click", ask);
+  $("#question").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); });
+  status();
+</script>
+</body>
+</html>

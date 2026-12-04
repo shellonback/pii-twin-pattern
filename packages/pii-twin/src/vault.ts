@@ -87,6 +87,22 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     async forget(type, value) {
       return db.prepare("DELETE FROM codes WHERE fingerprint = ?").run(identity(type, value)).changes > 0;
     },
+    async list({ limit = 50, offset = 0 } = {}) {
+      const rows = db
+        .prepare(
+          `SELECT c.code, c.type, c.value, c.created_at, r.fingerprint IS NOT NULL AS remembered
+           FROM codes c LEFT JOIN remembered r ON r.fingerprint = c.fingerprint
+           ORDER BY c.created_at DESC, c.rowid DESC LIMIT ? OFFSET ?`,
+        )
+        .all(limit, offset) as { code: string; type: string; value: Uint8Array; created_at: string; remembered: number }[];
+      return rows.map((row) => ({
+        code: row.code,
+        type: row.type,
+        value: decrypt(keys.encrypt, row.value, row.code),
+        remembered: row.remembered === 1,
+        createdAt: row.created_at,
+      }));
+    },
   };
 
   const pairs: PairStore = {
@@ -110,6 +126,10 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     },
     async delete(id) {
       return db.prepare("DELETE FROM pairs WHERE id = ?").run(id).changes > 0;
+    },
+    async list({ limit = 50, offset = 0 } = {}) {
+      const rows = db.prepare("SELECT * FROM pairs ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as PairRow[];
+      return rows.map(toPair);
     },
   };
 

@@ -9,6 +9,17 @@ export interface Recognizer {
   version(): Promise<string>;
 }
 
+/** A coded value as the vault keeps it, for the project's own checks. */
+export interface CodeEntry {
+  code: string;
+  type: EntityType;
+  value: string;
+  /** True if the library learned the name and searches it in every text. */
+  remembered: boolean;
+  /** ISO 8601 timestamp. */
+  createdAt: string;
+}
+
 /** Stable codes for coded values, kept in the vault. */
 export interface CodeStore {
   /** Returns the existing code for the value, or creates the next one; a registry value replaces the one shown. */
@@ -17,6 +28,8 @@ export interface CodeStore {
   valueOf(code: string): Promise<string | undefined>;
   /** Deletes the code of a value; its number is never given again. False if there was none. */
   forget(type: EntityType, value: string): Promise<boolean>;
+  /** Codes with their values in clear, newest first: only for the project's backend, never for the AI service. */
+  list(options?: { limit?: number; offset?: number }): Promise<CodeEntry[]>;
 }
 
 /** Protected pairs, kept in the vault. */
@@ -27,6 +40,8 @@ export interface PairStore {
   outdated(current: PairVersions, limit: number): Promise<string[]>;
   /** For notes deleted in the project. False if there was no pair. */
   delete(id: string): Promise<boolean>;
+  /** Most recently made first. */
+  list(options?: { limit?: number; offset?: number }): Promise<Pair[]>;
 }
 
 /** Where the job stopped reading the notes, kept across restarts. */
