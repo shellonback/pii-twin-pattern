@@ -70,6 +70,10 @@
         <pre id="prompt" class="muted">The protected prompt appears here.</pre>
       </div>
       <div class="card">
+        <h2>Answer</h2>
+        <pre id="answer" class="muted">The answer appears here, with the real names.</pre>
+      </div>
+      <div class="card">
         <h2>Exit register</h2>
         <div id="exit" class="muted">The record of the sending appears here.</div>
       </div>
@@ -121,6 +125,8 @@
       $("#found").textContent = body.notes?.length ? `Notes found by the project: ${body.notes.join(", ")}` : "No note found by the project.";
       $("#prompt").className = response.ok ? "" : "muted";
       $("#prompt").innerHTML = response.ok ? marked(body.prompt) : `Nothing was sent: ${escape(body.error)}`;
+      $("#answer").className = response.ok ? "" : "muted";
+      $("#answer").textContent = response.ok ? body.answer : "No answer.";
       const exit = body.exitId ? await (await fetch(`/api/exits/${encodeURIComponent(body.exitId)}`)).json() : undefined;
       $("#exit").innerHTML = exitCard(exit);
     } finally {
