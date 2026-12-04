@@ -46,7 +46,7 @@ Requirements: Node ≥ 22.18 and Docker.
 
 ## The page
 
-- **Ask**: write a question or pick one of the examples; the right side shows the protected prompt (codes in blue, labels in orange), the answer with the real names back and the record of the exit register. The mock AI service sends the prompt back as its answer, so the answer shows the whole round trip.
+- **Ask**: write a question or pick one of the examples; the right side shows the answer of the mock AI service with the protected prompt it received (codes in blue, labels in orange), and the record of the exit register. **Reveal** puts back the real names of that sending, **Undo** shows the protected prompt again.
 - **Notes**: the original notes of the test set, as the project stores them.
 - **Codes**: the code table of the vault, values in clear (only on this machine).
 - **Pairs**: the protected twin of each note.
@@ -60,7 +60,7 @@ Stop the recognizer and ask again: the gate closes, nothing is sent and the regi
 
 - **Notes, names and allow list**: edit `data.json`. `registry` holds the known names (`value`, `type`), `allowList` the words never masked, `notes` the texts (`id`, `text`), `questions` the examples shown on the page. `hidden` and `kept` say what must not appear in clear and what must stay. Then stop the demo, run `npm run seed -w @shellonback/pii-twin-demo` and start it again (see [Reset](#reset)).
 - **Models**: edit `recognizer/models.yaml` (name, revision and labels of each model, language, patterns), run the `download` command again and restart the recognizer. The version changes, so the demo regenerates the pairs by itself.
-- **AI service**: the demo uses `createMockProvider()` from the library. Nothing leaves the computer.
+- **AI service**: the demo uses `createMockProvider()` from the library: it answers "Mock answer: prompt received." and nothing leaves the computer. The prompt returned by `gate.ask` shows what a real service would receive.
 
 Use fictional data only: the Notes and Codes tabs and the answer show values in clear.
 
@@ -98,7 +98,7 @@ const { answer, prompt } = await gate.ask(question, { notes: ids });
 
 When a note is deleted, the project calls `twin.noteDeleted(id)`. The twin protects all existing notes in the background, then only the new or changed ones.
 
-Other languages reach the sidecar over HTTP, which answers with the protected prompt and the answer. `clients/ask.py` shows the call from Python:
+Other languages reach the sidecar over HTTP, which returns the answer and the protected prompt. `clients/ask.py` shows the call from Python:
 
 ```bash
 DEMO_URL=http://localhost:3000 python3 examples/demo/clients/ask.py "Who paid by IBAN?"

@@ -29,9 +29,8 @@ def main() -> int:
         return 2
     result = ask(base_url, " ".join(sys.argv[1:]))
     if "prompt" in result:
-        print("Prompt sent to the AI service:\n")
+        print(result["answer"], end="\n\n")
         print(result["prompt"])
-        print("\nAnswer:", result["answer"])
     else:
         print("Nothing was sent:", result.get("error"))
     return 0

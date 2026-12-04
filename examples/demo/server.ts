@@ -88,6 +88,11 @@ const server = createServer(async (request, response) => {
         const status = error instanceof GateClosedError ? 503 : 502;
         send(response, status, { notes, error: error instanceof Error ? error.message : String(error), exitId: exit?.id });
       }
+    } else if (request.method === "POST" && url.pathname === "/api/reveal") {
+      const { text, exitId } = await readJson(request);
+      if (typeof text !== "string" || typeof exitId !== "string") return send(response, 400, { error: "text and exitId are required" });
+      // Only the codes recorded for that sending come back in clear.
+      send(response, 200, { text: await gate.reveal(text, exitId) });
     } else if (request.method === "POST" && url.pathname === "/api/protect") {
       const { text } = await readJson(request);
       if (typeof text !== "string") return send(response, 400, { error: "text is required" });

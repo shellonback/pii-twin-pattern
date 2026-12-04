@@ -1,11 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMockProvider } from "../src/mock.ts";
+import { createMockProvider, MOCK_ANSWER } from "../src/mock.ts";
 import { seal } from "../src/protected.ts";
 
-test("by default it sends back the prompt it received", async () => {
-  const mock = createMockProvider();
-  assert.equal(await mock.complete(seal("Question: Did [[PERSON_1]] pay?")), "Mock answer. Prompt received:\n\nQuestion: Did [[PERSON_1]] pay?");
+test("by default it answers with a fixed text, without repeating the prompt", async () => {
+  assert.equal(await createMockProvider().complete(seal("Question: Did [[PERSON_1]] pay?")), MOCK_ANSWER);
 });
 
 test("a fixed answer or a function of the prompt replaces the default", async () => {

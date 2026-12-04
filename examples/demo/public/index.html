@@ -22,6 +22,9 @@
   textarea { width: 100%; min-height: 110px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; resize: vertical; }
   .send { margin-top: 10px; padding: 8px 18px; border: 0; border-radius: 8px; background: var(--ink); color: #fff; font: inherit; cursor: pointer; }
   .send:disabled { opacity: .5; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; }
+  .card-head h2 { margin: 0 0 10px; }
+  .toggle { padding: 3px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: inherit; font-size: 13px; cursor: pointer; }
   pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13.5px/1.6 ui-monospace, monospace; }
   .c { background: var(--code); color: var(--code-ink); border-radius: 4px; padding: 0 3px; }
   .l { background: var(--label); color: var(--label-ink); border-radius: 4px; padding: 0 3px; }
@@ -66,12 +69,8 @@
     </div>
     <div class="stack">
       <div class="card">
-        <h2>Prompt sent to the AI service</h2>
-        <pre id="prompt" class="muted">The protected prompt appears here.</pre>
-      </div>
-      <div class="card">
-        <h2>Answer</h2>
-        <pre id="answer" class="muted">The answer appears here, with the real names.</pre>
+        <div class="card-head"><h2>Answer</h2><button id="reveal" class="toggle hidden">Reveal</button></div>
+        <pre id="answer" class="muted">The answer appears here, with the prompt sent to the AI service.</pre>
       </div>
       <div class="card">
         <h2>Exit register</h2>
@@ -115,6 +114,27 @@
     return `<span class="badge success">success</span> <span class="muted">${time(record.createdAt)}</span><div class="chips">${counts(record)}</div>`;
   }
 
+  // The last sending: the mock's answer, the protected prompt and, once asked, the prompt in clear.
+  let last;
+
+  function showAnswer(clear) {
+    const text = clear ? last.revealed : last.prompt;
+    $("#answer").innerHTML = `${escape(last.answer)}\n\n${marked(text)}`;
+    $("#reveal").textContent = clear ? "Undo" : "Reveal";
+    $("#reveal").dataset.clear = clear ? "yes" : "";
+  }
+
+  async function toggleReveal() {
+    if (!last) return;
+    if ($("#reveal").dataset.clear) return showAnswer(false);
+    if (last.revealed === undefined) {
+      const response = await fetch("/api/reveal", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: last.prompt, exitId: last.exitId }) });
+      if (!response.ok) return;
+      last.revealed = (await response.json()).text;
+    }
+    showAnswer(true);
+  }
+
   async function ask() {
     const question = $("#question").value.trim();
     if (!question) return;
@@ -123,10 +143,11 @@
       const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }) });
       const body = await response.json();
       $("#found").textContent = body.notes?.length ? `Notes found by the project: ${body.notes.join(", ")}` : "No note found by the project.";
-      $("#prompt").className = response.ok ? "" : "muted";
-      $("#prompt").innerHTML = response.ok ? marked(body.prompt) : `Nothing was sent: ${escape(body.error)}`;
+      last = response.ok ? { answer: body.answer, prompt: body.prompt, exitId: body.exitId, revealed: undefined } : undefined;
       $("#answer").className = response.ok ? "" : "muted";
-      $("#answer").textContent = response.ok ? body.answer : "No answer.";
+      if (response.ok) showAnswer(false);
+      else $("#answer").innerHTML = `Nothing was sent: ${escape(body.error)}`;
+      $("#reveal").classList.toggle("hidden", !response.ok);
       const exit = body.exitId ? await (await fetch(`/api/exits/${encodeURIComponent(body.exitId)}`)).json() : undefined;
       $("#exit").innerHTML = exitCard(exit);
     } finally {
@@ -183,6 +204,7 @@
   }
 
   $("#send").addEventListener("click", ask);
+  $("#reveal").addEventListener("click", toggleReveal);
   $("#question").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); });
   status();
   examples();
