@@ -58,7 +58,7 @@ Stop the recognizer and ask again: the gate closes, nothing is sent and the regi
 
 ## Try your own data
 
-- **Notes, names and allow list**: edit `data.json`. `registry` holds the known names (`value`, `type`), `allowList` the words never masked, `notes` the texts (`id`, `text`), `questions` the examples shown on the page. `hidden` and `kept` say what must not appear in clear and what must stay. Then stop the demo, run `npm run seed -w @shellonback/pii-twin-demo`, delete `examples/demo/vault.sqlite` and start it again.
+- **Notes, names and allow list**: edit `data.json`. `registry` holds the known names (`value`, `type`), `allowList` the words never masked, `notes` the texts (`id`, `text`), `questions` the examples shown on the page. `hidden` and `kept` say what must not appear in clear and what must stay. Then stop the demo, run `npm run seed -w @shellonback/pii-twin-demo` and start it again (see [Reset](#reset)).
 - **Models**: edit `recognizer/models.yaml` (name, revision and labels of each model, language, patterns), run the `download` command again and restart the recognizer. The version changes, so the demo regenerates the pairs by itself.
 - **AI service**: the demo uses `createMockProvider()` from the library. Nothing leaves the computer.
 
@@ -106,4 +106,8 @@ DEMO_URL=http://localhost:3000 python3 examples/demo/clients/ask.py "Who paid by
 
 ## Reset
 
-`npm run seed -w @shellonback/pii-twin-demo` rebuilds the project database from `data.json`. Delete `vault.sqlite` to start the vault from scratch.
+Stop the demo first: it keeps both databases open, and sees the changes only at the next start.
+
+`npm run seed -w @shellonback/pii-twin-demo` rebuilds the project database (`project.sqlite`) from `data.json`. The vault stays: codes, pairs and register are kept. A changed note gets its new pair as soon as a question uses it, since the gate checks the text of each note before sending.
+
+To see the vault filled again from scratch, delete it too (`rm examples/demo/vault.sqlite*`): at the next start the demo protects every note again and the register starts empty.
