@@ -54,7 +54,7 @@ export interface Twin {
   /** Call it when the project deletes a note. */
   noteDeleted(id: string): Promise<void>;
   /** Protects a text with the current settings; names found with full agreement are remembered. */
-  protect(text: string, options?: { mode?: AnalyzeMode }): Promise<Protection>;
+  protect(text: string, options?: { mode?: AnalyzeMode; timeout?: number }): Promise<Protection>;
   /** True once the first refresh succeeded. */
   ready(): boolean;
   /** Versions new pairs are made with; undefined before the first refresh. */
@@ -127,8 +127,8 @@ export function createTwin(options: TwinOptions): Twin {
   }
 
   /** Protects with the state of this moment and remembers the new names. */
-  async function protectWith(used: State, text: string, mode: AnalyzeMode): Promise<Protection> {
-    const protection = await used.protector.protect(text, { mode });
+  async function protectWith(used: State, text: string, mode: AnalyzeMode, timeout?: number): Promise<Protection> {
+    const protection = await used.protector.protect(text, timeout === undefined ? { mode } : { mode, timeout });
     recognizerVersion = protection.version;
     for (const name of protection.remember) {
       await vault.remembered.add(name);
@@ -252,8 +252,8 @@ export function createTwin(options: TwinOptions): Twin {
       await vault.pairs.delete(id);
     },
 
-    async protect(text, { mode = "full" } = {}) {
-      return protectWith(current(), text, mode);
+    async protect(text, { mode = "full", timeout } = {}) {
+      return protectWith(current(), text, mode, timeout);
     },
 
     ready: () => state !== undefined,

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "../src/config.ts";
-import { decrypt, deriveKeys, encrypt } from "../src/crypto.ts";
+import { decrypt, deriveKeys, encrypt, VaultIntegrityError } from "../src/crypto.ts";
 import { seal } from "../src/protected.ts";
 import type { Pair } from "../src/types.ts";
 import { openVault } from "../src/vault.ts";
@@ -157,6 +157,7 @@ test("encrypted values fail with the wrong key, changed bytes or another row", (
   assert.notDeepEqual(encrypt(keys.encrypt, "Emma Clarke", "PERSON_1"), sealed);
   assert.throws(() => decrypt(deriveKeys(randomBytes(32)).encrypt, sealed, "PERSON_1"));
   assert.throws(() => decrypt(keys.encrypt, sealed, "PERSON_2"));
+  assert.throws(() => decrypt(keys.encrypt, sealed, "PERSON_2"), VaultIntegrityError);
   const changed = Buffer.from(sealed);
   changed[changed.length - 1] = (changed[changed.length - 1] ?? 0) ^ 1;
   assert.throws(() => decrypt(keys.encrypt, changed, "PERSON_1"));

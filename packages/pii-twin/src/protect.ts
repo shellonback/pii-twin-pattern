@@ -30,7 +30,8 @@ export interface Protection {
 
 export interface Protector {
   /** "full" for the pairs; "patterns" for the final check before sending. */
-  protect(text: string, options?: { mode?: AnalyzeMode }): Promise<Protection>;
+  /** The timeout, in milliseconds, replaces the recognizer's one for this call. */
+  protect(text: string, options?: { mode?: AnalyzeMode; timeout?: number }): Promise<Protection>;
 }
 
 export interface ProtectorOptions {
@@ -46,8 +47,8 @@ const PROTECTION: Record<Treatment, number> = { code: 2, label: 1, keep: 0 };
 /** Replaces personal data with codes and labels; if the recognizer fails, nothing is returned. */
 export function createProtector({ config, dictionary, recognizer, codes }: ProtectorOptions): Protector {
   return {
-    async protect(text, { mode = "full" } = {}) {
-      const analysis = await recognizer.analyze(text, { mode });
+    async protect(text, { mode = "full", timeout } = {}) {
+      const analysis = await recognizer.analyze(text, timeout === undefined ? { mode } : { mode, timeout });
       const merged = mergeFindings(text, [...dictionary.find(text), ...analysis.findings], analysis.recognizers, config);
       const spans: MaskedSpan[] = [];
       const remember = new Map<string, KnownName>();

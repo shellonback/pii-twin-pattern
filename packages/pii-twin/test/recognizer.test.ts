@@ -187,3 +187,10 @@ test("the recognizers of the answer come back with their types", async (t) => {
   const { recognizers } = await createHttpRecognizer({ url: service.url }).analyze("Hi");
   assert.deepEqual(recognizers, { "recognizer:example/ner": ["PERSON", "COMPANY"], "recognizer:EmailRecognizer": ["EMAIL"] });
 });
+
+test("a timeout for one call replaces the one of the mode", async (t) => {
+  const service = await fakeService(t, (_body, _request, response) => setTimeout(() => json(response, answer([])), 300));
+  const recognizer = createHttpRecognizer({ url: service.url });
+  await failsWith(recognizer.analyze("Hi", { mode: "full", timeout: 50 }), "timeout");
+  await assert.rejects(recognizer.analyze("Hi", { timeout: 0 }), RangeError);
+});

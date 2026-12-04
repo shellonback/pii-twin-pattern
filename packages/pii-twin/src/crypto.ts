@@ -30,11 +30,23 @@ export function encrypt(key: Buffer, plain: string, aad: string): Buffer {
   return Buffer.concat([iv, cipher.getAuthTag(), body]);
 }
 
-/** Throws if the key is wrong or the bytes were changed. */
+/** A vault value cannot be read: wrong key or changed bytes. Retrying never helps. */
+export class VaultIntegrityError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("A vault value cannot be decrypted: wrong key or changed data", options);
+    this.name = "VaultIntegrityError";
+  }
+}
+
+/** Throws VaultIntegrityError if the key is wrong or the bytes were changed. */
 export function decrypt(key: Buffer, sealed: Uint8Array, aad: string): string {
-  const data = Buffer.from(sealed);
-  const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, IV_LENGTH));
-  decipher.setAAD(Buffer.from(aad));
-  decipher.setAuthTag(data.subarray(IV_LENGTH, IV_LENGTH + TAG_LENGTH));
-  return Buffer.concat([decipher.update(data.subarray(IV_LENGTH + TAG_LENGTH)), decipher.final()]).toString("utf8");
+  try {
+    const data = Buffer.from(sealed);
+    const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, IV_LENGTH));
+    decipher.setAAD(Buffer.from(aad));
+    decipher.setAuthTag(data.subarray(IV_LENGTH, IV_LENGTH + TAG_LENGTH));
+    return Buffer.concat([decipher.update(data.subarray(IV_LENGTH + TAG_LENGTH)), decipher.final()]).toString("utf8");
+  } catch (error) {
+    throw new VaultIntegrityError({ cause: error });
+  }
 }

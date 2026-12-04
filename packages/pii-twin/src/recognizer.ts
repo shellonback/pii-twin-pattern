@@ -66,9 +66,10 @@ export function createHttpRecognizer(options: HttpRecognizerOptions): Recognizer
   }
 
   return {
-    async analyze(text, { mode = "full" } = {}) {
+    async analyze(text, { mode = "full", timeout } = {}) {
       if (mode !== "full" && mode !== "patterns") throw new RangeError(`Unknown analyze mode: ${String(mode)}`);
-      const body = await call("analyze", timeouts[mode], {
+      if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) throw new RangeError(`Invalid timeout: ${timeout}`);
+      const body = await call("analyze", timeout ?? timeouts[mode], {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text, mode }),

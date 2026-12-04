@@ -4,7 +4,7 @@ import type { Analysis, AnalyzeMode, EntityType, KnownName, Note, Pair, PairVers
 /** Finds personal data in a text. */
 export interface Recognizer {
   /** The version comes with the findings, so a pair always stores the one that made it. */
-  analyze(text: string, options?: { mode?: AnalyzeMode }): Promise<Analysis>;
+  analyze(text: string, options?: { mode?: AnalyzeMode; timeout?: number }): Promise<Analysis>;
   /** Current version of models and settings, to check the service at start. */
   version(): Promise<string>;
 }
