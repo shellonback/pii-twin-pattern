@@ -7,6 +7,8 @@ export interface ProjectAdapter {
   names: NameSource;
   /** The project's own search on the original notes: ids of the notes that fit the question. */
   search(question: string, limit?: number): string[];
+  /** The original notes, for the demo page. */
+  all(): { id: string; text: string; updatedAt: string }[];
   close(): void;
 }
 
@@ -36,6 +38,7 @@ export function openProjectAdapter(path: string): ProjectAdapter {
       const rows = db.prepare("SELECT id, text FROM notes ORDER BY updated_at").all() as { id: string; text: string }[];
       return rows.filter((row) => words.some((word) => fold(row.text).includes(word))).slice(0, limit).map((row) => row.id);
     },
+    all: () => db.prepare("SELECT id, text, updated_at AS updatedAt FROM notes ORDER BY id").all() as { id: string; text: string; updatedAt: string }[],
     close: () => db.close(),
   };
 }

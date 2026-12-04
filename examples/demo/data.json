@@ -115,5 +115,86 @@
       ],
       "kept": []
     }
+  ],
+  "questions": [
+    {
+      "text": "How many calls did Emma Clarke have?",
+      "case": "A full name remembered from the notes: the same code as in the notes, and the legend links the single-word Emma and Clarke to it.",
+      "hidden": [
+        "Emma Clarke"
+      ],
+      "kept": []
+    },
+    {
+      "text": "What did Emma confirm on Monday?",
+      "case": "A single word name gets a NAME code, linked to every Emma it may refer to; Monday is in the allow list.",
+      "hidden": [
+        "Emma"
+      ],
+      "kept": [
+        "Monday"
+      ]
+    },
+    {
+      "text": "What did Liam Bluefin ask Harbor Freight GmbH?",
+      "case": "A surname that is also a company word, and a company with its legal form.",
+      "hidden": [
+        "Liam Bluefin",
+        "Harbor Freight GmbH"
+      ],
+      "kept": []
+    },
+    {
+      "text": "Who paid by IBAN?",
+      "case": "A word in the allow list stays in clear; the IBAN in the note is hidden.",
+      "hidden": [],
+      "kept": [
+        "IBAN"
+      ]
+    },
+    {
+      "text": "Who will present the slides?",
+      "case": "No personal data in the question: only the notes are protected.",
+      "hidden": [],
+      "kept": []
+    },
+    {
+      "text": "When is the meeting with Oliver Paris?",
+      "case": "A surname that is also a city.",
+      "hidden": [
+        "Oliver Paris"
+      ],
+      "kept": []
+    },
+    {
+      "text": "Did Ava from Acme Cloud close ticket PERSON_7?",
+      "case": "A one-word person from the registry; a literal text shaped like a code stays as it is.",
+      "hidden": [
+        "Ava"
+      ],
+      "kept": [
+        "Acme Cloud",
+        "PERSON_7"
+      ]
+    },
+    {
+      "text": "Did emma.clarke@example.com get the ISO audit report?",
+      "case": "An email in the question becomes a label; ISO stays in clear.",
+      "hidden": [
+        "emma.clarke@example.com"
+      ],
+      "kept": [
+        "ISO"
+      ]
+    },
+    {
+      "text": "Has Sofia Lindqvist from Northwind Traders called us?",
+      "case": "A person and a company found only by the recognizer, in no note and no registry.",
+      "hidden": [
+        "Sofia Lindqvist",
+        "Northwind Traders"
+      ],
+      "kept": []
+    }
   ]
 }

@@ -48,6 +48,9 @@ const gate = createGate({
 });
 
 const page = readFileSync(join(import.meta.dirname, "public", "index.html"));
+// Example questions of the test set, shown on the page.
+const questions = (JSON.parse(readFileSync(join(import.meta.dirname, "data.json"), "utf8")).questions as { text: string; case: string }[])
+  .map(({ text, case: about }) => ({ text, case: about }));
 
 function send(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -100,6 +103,10 @@ const server = createServer(async (request, response) => {
       const exit = await vault.exits.get(decodeURIComponent(url.pathname.slice("/api/exits/".length)));
       if (exit) send(response, 200, exit);
       else send(response, 404, { error: "Not found" });
+    } else if (request.method === "GET" && url.pathname === "/api/notes") {
+      send(response, 200, project.all());
+    } else if (request.method === "GET" && url.pathname === "/api/questions") {
+      send(response, 200, questions);
     } else if (request.method === "GET" && url.pathname === "/api/status") {
       send(response, 200, { gate: gate.status(), versions: twin.versions() ?? null });
     } else {

@@ -46,18 +46,13 @@ Requirements: Node ≥ 22.18 and Docker.
 
 ## The page
 
-- **Ask**: write a question; the right side shows the protected prompt (codes in blue, labels in orange) and the record of the exit register.
+- **Ask**: write a question or pick one of the examples; the right side shows the protected prompt (codes in blue, labels in orange) and the record of the exit register.
+- **Notes**: the original notes of the test set, as the project stores them.
 - **Codes**: the code table of the vault, values in clear (only on this machine).
 - **Pairs**: the protected twin of each note.
 - **Register**: every passage through the gate, successful or not, with counts and codes only.
 
-Questions to try on the fictional data:
-
-- How many calls did Emma Clarke have?
-- What did Liam Bluefin ask Harbor Freight GmbH?
-- Who paid by IBAN?
-- What did Emma confirm on Monday?
-- Who will present the slides?
+The examples come from `questions` in `data.json`: each says which case it shows (`case`, on hover), what must not appear in clear in the prompt (`hidden`) and what must stay (`kept`).
 
 Stop the recognizer and ask again: the gate closes, nothing is sent and the register shows the error.
 
