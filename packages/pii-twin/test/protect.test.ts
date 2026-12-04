@@ -72,6 +72,13 @@ test("overlapping findings become one stretch, so no piece stays in clear", asyn
   assert.deepEqual(result.remember, [{ value: "Emma Clarke", type: "PERSON" }, { value: "Bluefin Logistics Ltd", type: "COMPANY" }]);
 });
 
+test("a value coded once in a text is coded everywhere in it", async () => {
+  const text = "Emma confirmed. Send Emma the contract.";
+  const second = text.lastIndexOf("Emma");
+  const { protector } = setup([at(text, "Emma", "PERSON", 0.95), { start: second, end: second + 4, type: "PERSON", score: 0.6, source: MODEL }]);
+  assert.equal((await protector.protect(text)).text, "[[NAME_1]] confirmed. Send [[NAME_1]] the contract.");
+});
+
 test("findings that only touch stay separate", async () => {
   const text = "EmmaClarke";
   const { protector } = setup([at(text, "Emma", "PERSON", 0.9), at(text, "Clarke", "PERSON", 0.9)]);

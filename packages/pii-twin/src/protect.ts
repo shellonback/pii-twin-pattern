@@ -91,7 +91,13 @@ export function mergeFindings(
     else groups.push([finding]);
     groupEnd = Math.max(groupEnd, finding.end);
   }
-  return groups.map((group) => mergeGroup(text, group, recognizers, config, allowed));
+  const merged = groups.map((group) => mergeGroup(text, group, recognizers, config, allowed));
+  // The same value in the same text gets the same code everywhere, also where the model was less sure.
+  const coded = new Set(merged.filter((m) => m.treatment === "code").map((m) => `${m.type}\u0000${fold(m.value)}`));
+  for (const item of merged) {
+    if (item.treatment === "label" && coded.has(`${item.type}\u0000${fold(item.value)}`)) item.treatment = "code";
+  }
+  return merged;
 }
 
 function mergeGroup(
