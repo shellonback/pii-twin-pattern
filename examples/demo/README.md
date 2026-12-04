@@ -46,7 +46,7 @@ Requirements: Node ≥ 22.18 and Docker.
 
 ## The page
 
-- **Ask**: write a question or pick one of the examples; the right side shows the protected prompt (codes in blue, labels in orange) and the record of the exit register.
+- **Ask**: write a question or pick one of the examples; the right side shows the protected prompt (codes in blue, labels in orange), the answer with the real names back and the record of the exit register. The mock AI service sends the prompt back as its answer, so the answer shows the whole round trip.
 - **Notes**: the original notes of the test set, as the project stores them.
 - **Codes**: the code table of the vault, values in clear (only on this machine).
 - **Pairs**: the protected twin of each note.
@@ -56,14 +56,53 @@ The examples come from `questions` in `data.json`: each says which case it shows
 
 Stop the recognizer and ask again: the gate closes, nothing is sent and the register shows the error.
 
-## Using it from a project
+## Try your own data
 
-- **Node**: a Node project uses the library directly, as `server.ts` does: vault, recognizer, adapter, twin and gate, then `gate.ask` and `gate.reveal` in its own route.
-- **Other languages**: the sidecar answers over HTTP with the protected prompt and the answer. `clients/ask.py` shows the call from Python:
+- **Notes, names and allow list**: edit `data.json`. `registry` holds the known names (`value`, `type`), `allowList` the words never masked, `notes` the texts (`id`, `text`), `questions` the examples shown on the page. `hidden` and `kept` say what must not appear in clear and what must stay. Then stop the demo, run `npm run seed -w @shellonback/pii-twin-demo`, delete `examples/demo/vault.sqlite` and start it again.
+- **Models**: edit `recognizer/models.yaml` (name, revision and labels of each model, language, patterns), run the `download` command again and restart the recognizer. The version changes, so the demo regenerates the pairs by itself.
+- **AI service**: the demo uses `createMockProvider()` from the library. Nothing leaves the computer.
 
-  ```bash
-  DEMO_URL=http://localhost:3000 python3 examples/demo/clients/ask.py "Who paid by IBAN?"
-  ```
+Use fictional data only: the Notes and Codes tabs and the answer show values in clear.
+
+## From the demo to a project
+
+Once the demo behaves as expected, a Node project uses the same pieces of the library, as `server.ts` does:
+
+```ts
+import { createGate, createHttpRecognizer, createMockProvider, createSqlAdapter, createTwin, defineConfig, openVault } from "@shellonback/pii-twin";
+
+// The project's own driver, on a read-only connection, and five queries on its tables.
+const { notes, names } = createSqlAdapter({
+  query: (sql, params) => db.query(sql, params),
+  sql: {
+    note: "SELECT id, body AS text, changed_at AS updated_at FROM crm_notes WHERE id = ?",
+    firstChanged: "SELECT id, body AS text, changed_at AS updated_at FROM crm_notes ORDER BY changed_at, id LIMIT ?",
+    changedAfter: "SELECT id, body AS text, changed_at AS updated_at FROM crm_notes WHERE (changed_at, id) > (?, ?) ORDER BY changed_at, id LIMIT ?",
+    names: "SELECT name AS value, kind AS type FROM customers",
+    allowList: "SELECT word FROM pii_allow_list",
+  },
+});
+
+const config = defineConfig();
+const key = Buffer.from(process.env.PII_TWIN_KEY ?? "", "base64");
+const vault = openVault({ path: "pii-twin-vault.sqlite", key, config });
+const recognizer = createHttpRecognizer({ url: process.env.RECOGNIZER_URL ?? "" });
+const twin = createTwin({ config, vault, recognizer, notes, names });
+// The mock first; the project's own provider when the prompts look right.
+const gate = createGate({ twin, codes: vault.codes, exits: vault.exits, provider: createMockProvider(), config });
+await twin.start();
+
+// In the project's route: the ids come from the project's own search.
+const { answer, prompt } = await gate.ask(question, { notes: ids });
+```
+
+When a note is deleted, the project calls `twin.noteDeleted(id)`. The twin protects all existing notes in the background, then only the new or changed ones.
+
+Other languages reach the sidecar over HTTP, which answers with the protected prompt and the answer. `clients/ask.py` shows the call from Python:
+
+```bash
+DEMO_URL=http://localhost:3000 python3 examples/demo/clients/ask.py "Who paid by IBAN?"
+```
 
 ## Reset
 
