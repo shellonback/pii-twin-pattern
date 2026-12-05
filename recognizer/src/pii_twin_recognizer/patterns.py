@@ -3,11 +3,11 @@
 import inspect
 
 import spacy
-from presidio_analyzer import AnalyzerEngine, EntityRecognizer, PatternRecognizer, RecognizerRegistry, predefined_recognizers
+from presidio_analyzer import AnalyzerEngine, EntityRecognizer, Pattern, PatternRecognizer, RecognizerRegistry, predefined_recognizers
 from presidio_analyzer.nlp_engine import NlpArtifacts, NlpEngine
 from presidio_analyzer.predefined_recognizers import PhoneRecognizer
 
-from .config import Config, ConfigError
+from .config import Config, ConfigError, PatternSpec
 from .findings import Finding
 
 # Only local rules: model-based or remote recognizers would bypass the configured models or call outside services.
@@ -61,9 +61,13 @@ class PatternFinder:
     def __init__(self, config: Config):
         self._language = config.language
         self._types: dict[str, str] = {}
-        recognizers = [self._build(spec.name, spec.options, config.language) for spec in config.patterns]
+        # A Presidio class can score low what it has in fact checked (a valid phone number with no "call" nearby).
+        self._least: dict[str, float] = {}
+        recognizers = [self._build(spec, config.language) for spec in config.patterns]
         for spec, recognizer in zip(config.patterns, recognizers):
             self._types[recognizer.name] = spec.type
+            if spec.regex is None and spec.score is not None:
+                self._least[recognizer.name] = spec.score
         registry = RecognizerRegistry(recognizers=recognizers, supported_languages=[config.language])
         self._engine = AnalyzerEngine(
             registry=registry, nlp_engine=WordSplitter(config.language), supported_languages=[config.language],
@@ -81,11 +85,18 @@ class PatternFinder:
             name = result.recognition_metadata.get("recognizer_name", "")
             kind = self._types.get(name)
             if kind is not None:
-                findings.append(Finding(result.start, result.end, kind, float(result.score), f"recognizer:{name}"))
+                findings.append(Finding(result.start, result.end, kind, max(float(result.score), self._least.get(name, 0.0)), f"recognizer:{name}"))
         return findings
 
     @staticmethod
-    def _build(name: str, options: dict, language: str) -> EntityRecognizer:
+    def _build(spec: PatternSpec, language: str) -> EntityRecognizer:
+        name, options = spec.name, spec.options
+        if spec.regex is not None:
+            # The project's own pattern, for shapes the standard ones miss (an email on an internal domain).
+            return PatternRecognizer(
+                supported_entity=spec.type, name=name, supported_language=language,
+                patterns=[Pattern(name=name, regex=spec.regex, score=spec.score)],
+            )
         cls = getattr(predefined_recognizers, name, None)
         if not inspect.isclass(cls) or not issubclass(cls, ALLOWED):
             raise ConfigError(f"Unknown pattern recognizer: {name!r}")

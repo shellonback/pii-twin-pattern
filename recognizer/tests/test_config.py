@@ -91,3 +91,29 @@ def test_the_version_changes_only_when_the_findings_can_change():
     assert config_version(parse_config(changed("patterns.0.type", "MAIL"))) != base
     assert config_version(parse_config(changed("language", "de"))) != base
     assert len(base) == 12
+
+
+def test_a_pattern_of_the_project_needs_a_valid_regex_and_score():
+    def patterns(item):
+        return parse_config({"language": "en", "patterns": [item]}).patterns
+
+    (own,) = patterns({"name": "AnyEmail", "type": "EMAIL", "regex": r"\S+@\S+"})
+    assert (own.regex, own.score) == (r"\S+@\S+", 0.85)
+    assert patterns({"name": "EmailRecognizer", "type": "EMAIL"})[0].regex is None
+    for item, message in [
+        ({"name": "Bad", "type": "EMAIL", "regex": "("}, "not a valid regular expression"),
+        ({"name": "Bad", "type": "EMAIL", "regex": "x", "score": 1.5}, "score must be"),
+        ({"name": "Bad", "type": "EMAIL", "regex": "x", "score": True}, "score must be"),
+        ({"name": "Bad", "type": "EMAIL", "regex": "x", "options": {}}, "options are only"),
+        ({"name": "PhoneRecognizer", "type": "PHONE", "score": 0}, "score must be"),
+    ]:
+        with pytest.raises(ConfigError, match=message):
+            patterns(item)
+
+
+def test_a_presidio_pattern_keeps_its_scores_unless_one_is_set():
+    plain, raised = parse_config({"language": "en", "patterns": [
+        {"name": "EmailRecognizer", "type": "EMAIL"},
+        {"name": "PhoneRecognizer", "type": "PHONE", "score": 0.75},
+    ]}).patterns
+    assert (plain.score, raised.score) == (None, 0.75)

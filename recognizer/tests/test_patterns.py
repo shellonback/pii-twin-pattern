@@ -52,3 +52,53 @@ def test_an_unknown_language_is_refused():
 
 def test_empty_text_gives_no_findings():
     assert finder({"name": "EmailRecognizer", "type": "EMAIL"}).find("") == []
+
+
+def test_the_project_can_add_its_own_patterns_for_internal_domains():
+    config = parse_config({
+        "language": "en",
+        "patterns": [
+            {"name": "EmailRecognizer", "type": "EMAIL"},
+            {"name": "AnyEmail", "type": "EMAIL", "regex": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", "score": 0.9},
+            {"name": "AnyLink", "type": "URL", "regex": r"(?:https?://|www\.)[^\s<>\"]*[^\s<>\".,;:!?)]"},
+        ],
+    })
+    finder = PatternFinder(config)
+    assert finder.declared() == {
+        "recognizer:EmailRecognizer": ["EMAIL"], "recognizer:AnyEmail": ["EMAIL"], "recognizer:AnyLink": ["URL"],
+    }
+    text = "Write to anna@corp.local, bob@intranet or liam@bluefin.example. See https://crm.corp.local/customers."
+    found = {(text[f.start:f.end], f.type, f.source, f.score) for f in finder.find(text)}
+    assert found == {
+        ("anna@corp.local", "EMAIL", "recognizer:AnyEmail", 0.9),
+        ("bob@intranet", "EMAIL", "recognizer:AnyEmail", 0.9),
+        ("liam@bluefin.example", "EMAIL", "recognizer:AnyEmail", 0.9),
+        ("https://crm.corp.local/customers", "URL", "recognizer:AnyLink", 0.85),
+    }
+
+
+def test_the_example_configuration_covers_emails_and_links_on_any_domain():
+    from pathlib import Path
+
+    from pii_twin_recognizer.config import load_config
+
+    finder = PatternFinder(load_config(Path(__file__).parent.parent / "models.example.yaml"))
+    text = "Write to sofia@northwind.example or see www.northwind.example/offers, then emma@example.com."
+    covered = sorted({(f.start, f.end, f.type) for f in finder.find(text)})
+    for piece, kind in [("sofia@northwind.example", "EMAIL"), ("www.northwind.example/offers", "URL"), ("emma@example.com", "EMAIL")]:
+        start = text.index(piece)
+        assert (start, start + len(piece), kind) in covered, piece
+
+
+def test_a_score_on_a_presidio_pattern_is_the_least_confidence_of_its_findings():
+    # No word like "call" or "phone" next to the number: Presidio alone gives 0.4.
+    text = "Sofia Lindqvist of Bluefin Logistics is on +44 20 7946 0958 this week"
+    phone = {"name": "PhoneRecognizer", "type": "PHONE", "options": {"supported_regions": ["GB"]}}
+    (plain,) = finder(phone).find(text)
+    (raised,) = finder({**phone, "score": 0.75}).find(text)
+    assert plain.score == pytest.approx(0.4)
+    assert raised.score == pytest.approx(0.75)
+    assert text[raised.start:raised.end] == "+44 20 7946 0958"
+    # A higher score of the class is kept.
+    email = {"name": "EmailRecognizer", "type": "EMAIL", "score": 0.6}
+    assert finder(email).find("Write to emma.clarke@example.com")[0].score == 1.0

@@ -17,6 +17,8 @@ models:
     window: 512                                        # tokens read at a time
     overlap: 64                                        # tokens repeated between two windows
     # allow_pickle: true                               # only for trusted models without safetensors: pickle files can run code
+    # No label of this model gives street addresses or postcodes: for [ADDRESS], add a model that has
+    # an address label and map it to ADDRESS (e.g. "STREET_ADDRESS: ADDRESS").
 
   # Additional model, e.g. one for the project's language or only for the hardest types.
   # - name: <organization>/<second-ner-model>
@@ -29,11 +31,14 @@ models:
 
 # Presidio pattern recognizers: enable only those that fit the project's countries and data.
 # Names are Presidio classes; options are passed to the class as they are.
+# score is the least confidence of what a class finds: without it a phone number far from a word
+# like "call" scores 0.4 and stays in clear when the project covers from 0.5.
 patterns:
   - name: EmailRecognizer
     type: EMAIL
   - name: PhoneRecognizer
     type: PHONE
+    score: 0.75
     options:
       supported_regions: [GB, US, DE, FR]
   - name: IbanRecognizer
@@ -44,3 +49,15 @@ patterns:
     type: IP_ADDRESS
   - name: UrlRecognizer
     type: URL
+
+  # The project's own patterns: a regular expression and the confidence of what it finds (0.85 if left out).
+  # The two standard patterns above want a public domain: these cover the internal and reserved ones too,
+  # like anna@corp.local, liam@bluefin.example or https://crm.corp.local/customers.
+  - name: AnyEmail
+    type: EMAIL
+    regex: '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*'
+    score: 0.9
+  - name: AnyLink
+    type: URL
+    regex: '(?:https?://|www\.)[^\s<>"]*[^\s<>".,;:!?)]'
+    score: 0.9

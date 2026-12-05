@@ -40,11 +40,13 @@ function memoryNames(names: KnownName[] = [], allowList: string[] = []) {
 
 /** A model that finds fixed pieces of text; it can go down or change version. */
 function fakeRecognizer(pieces: { piece: string; type: string; score: number }[]) {
-  const control = { version: "rec-v1", down: false, calls: 0 };
+  const control = { version: "rec-v1", down: false, calls: 0, failOn: undefined as string | undefined, hold: undefined as Promise<void> | undefined };
   const recognizer: Recognizer = {
     async analyze(text) {
       control.calls++;
       if (control.down) throw new RecognizerError("unreachable", "Recognizer unreachable");
+      if (control.failOn !== undefined && text.includes(control.failOn)) throw new RecognizerError("timeout", "Recognizer did not answer within 60000 ms");
+      await control.hold;
       const findings: Finding[] = [];
       for (const { piece, type, score } of pieces) {
         for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) {
@@ -115,7 +117,7 @@ test("a second round finds nothing to do, also after a restart", async () => {
   const first = setup({ notes: NOTES, vault });
   await first.twin.refresh();
   assert.equal((await first.twin.runJob()).protected, 2);
-  assert.deepEqual(await first.twin.runJob(), { protected: 0, regenerated: 0, deleted: 0, unchanged: 0 });
+  assert.deepEqual(await first.twin.runJob(), { protected: 0, regenerated: 0, deleted: 0, unchanged: 0, failed: 0 });
   // Same vault, new service: the saved cursor skips the notes already read.
   const second = setup({ notes: NOTES, vault });
   await second.twin.refresh();
@@ -254,4 +256,68 @@ test("logs carry counts and reasons, never values", async () => {
 test("wrong schedules are refused", () => {
   assert.throws(() => setup({ schedule: { batchSize: 0 } }), RangeError);
   assert.throws(() => setup({ schedule: { jobEvery: 1.5 } }), RangeError);
+});
+
+test("a note that cannot be protected is skipped, not sent, and tried again at every round", async () => {
+  const { twin, vault, control, lines } = setup({ notes: { n1: "Call Emma Clarke", n2: "A text too long", n3: "Call Noah Fischer" } });
+  await twin.refresh();
+  control.failOn = "too long";
+  assert.deepEqual(await twin.runJob(), { protected: 2, regenerated: 0, deleted: 0, unchanged: 0, failed: 1 });
+  assert.deepEqual((await vault.pairs.list()).map((pair) => pair.id).sort(), ["n1", "n3"]);
+  assert.deepEqual(await vault.failed.list(), ["n2"]);
+  await assert.rejects(twin.pair("n2"), RecognizerError);
+  assert.ok(lines.some((line) => line.startsWith("Note n2 could not be protected and is skipped")));
+  assert.equal((await twin.runJob()).failed, 1);
+
+  control.failOn = undefined;
+  assert.deepEqual(await twin.runJob(), { protected: 1, regenerated: 0, deleted: 0, unchanged: 0, failed: 0 });
+  assert.deepEqual(await vault.failed.list(), []);
+  assert.equal((await vault.pairs.get("n2"))?.text, "A text too long");
+});
+
+test("with the recognizer down the round stops and no note is marked as failed", async () => {
+  const { twin, vault, control } = setup({ notes: NOTES });
+  await twin.refresh();
+  control.down = true;
+  await assert.rejects(twin.runJob(), RecognizerError);
+  assert.deepEqual(await vault.failed.list(), []);
+  assert.equal(await vault.cursor.get(), undefined);
+  control.down = false;
+  assert.equal((await twin.runJob()).protected, 2);
+});
+
+test("a skipped note that the project deletes is forgotten", async () => {
+  const { twin, vault, control, notes } = setup({ notes: { n1: "A text too long" } });
+  await twin.refresh();
+  control.failOn = "too long";
+  await twin.runJob();
+  notes.remove("n1");
+  assert.equal((await twin.runJob()).failed, 0);
+  assert.deepEqual(await vault.failed.list(), []);
+});
+
+test("a pair that shows a name learned later is made again when it is read", async () => {
+  const { twin, vault, names, control } = setup({ notes: { n1: "Zoe Hart wrote to Emma Clarke" } });
+  await twin.refresh();
+  await twin.runJob();
+  assert.equal((await vault.pairs.get("n1"))?.text, "Zoe Hart wrote to [[PERSON_1]]");
+  names.state.names = [{ value: "Zoe Hart", type: "PERSON" }];
+  await twin.refresh();
+  assert.equal((await twin.pair("n1"))?.text, "[[PERSON_2]] wrote to [[PERSON_1]]");
+  // Made once: the next reading finds the pair in order and does not run the models.
+  const calls = control.calls;
+  await twin.pair("n1");
+  assert.equal(control.calls, calls);
+});
+
+test("start does not wait for the first round", async () => {
+  const { twin, vault, control } = setup({ notes: NOTES });
+  let release = () => {};
+  control.hold = new Promise<void>((resolve) => (release = resolve));
+  await twin.start();
+  assert.equal(twin.ready(), true);
+  assert.deepEqual(await vault.pairs.list(), []);
+  release();
+  assert.equal((await twin.runJob()).protected, 2);
+  await twin.stop();
 });

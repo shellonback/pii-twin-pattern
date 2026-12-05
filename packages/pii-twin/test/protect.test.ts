@@ -222,3 +222,33 @@ test("a text without personal data comes back unchanged", async () => {
   assert.equal(result.text, "Order shipped on time.");
   assert.deepEqual(result.spans, []);
 });
+
+test("a company found inside an email does not turn the email into a code", async () => {
+  const text = "Write to liam@bluefin.example today";
+  const { protector, vault } = setup([at(text, "liam@bluefin.example", "EMAIL", 1, EMAIL), at(text, "bluefin", "COMPANY", 0.95)]);
+  const result = await protector.protect(text);
+  assert.equal(result.text, "Write to [EMAIL] today");
+  assert.deepEqual(result.remember, []);
+  assert.deepEqual(await vault.codes.list(), []);
+});
+
+test("a stretch joined from different types is labelled: no one found it as one value", async () => {
+  const text = "Emma Clarke of Bluefin called";
+  const { protector, vault } = setup(
+    [at(text, "Emma Clarke", "PERSON", 0.97), at(text, "Clarke of Bluefin", "COMPANY", 0.6, SECOND)],
+    { recognizers: { [MODEL]: ["PERSON"], [SECOND]: ["COMPANY"] } },
+  );
+  const result = await protector.protect(text);
+  assert.equal(result.text, "[PERSON] called");
+  assert.deepEqual(result.remember, []);
+  assert.deepEqual(await vault.codes.list(), []);
+});
+
+test("a kept type around a name never leaves the name in clear", async () => {
+  const text = "Meet in Emma Clarke Square";
+  const { protector } = setup(
+    [at(text, "Emma Clarke Square", "LOCATION", 0.9), at(text, "Emma Clarke", "PERSON", 0.95)],
+    { config: { types: { LOCATION: "keep" } } },
+  );
+  assert.equal((await protector.protect(text)).text, "Meet in [PERSON]");
+});

@@ -11,7 +11,7 @@ export interface MergedFinding {
   type: EntityType;
   /** Highest confidence among the findings: decides covering. */
   score: number;
-  /** Lowest confidence among all models that know the type: decides the code. */
+  /** Lowest confidence among all models that know the type: decides the code, with a finding of the type on the whole stretch. */
   agreement: number;
   treatment: Treatment;
   /** Value to code: the registry one when the dictionary matched the whole stretch. */
@@ -129,6 +129,14 @@ function mergeGroup(
   }
 
   const agreement = agreementOf(group, type, recognizers);
+  // The findings of this type do not cover the whole stretch: a code would keep, and remember, a value no one saw.
+  // It gets a label, of the type that does cover it all when there is one ("[EMAIL]" for an email with a company inside).
+  const whole = (f: Finding) => f.start === start && f.end === end;
+  if (!coversAll(group.filter((f) => f.type === type), start, end)) {
+    const covering = group.find((f) => whole(f) && (config.types[f.type] ?? "label") !== "keep")?.type ?? type;
+    const treatment = treat(agreement) === "keep" ? "keep" : "label";
+    return { ...base, type: treatment === "keep" ? type : covering, agreement, treatment, value: shown, fromRegistry: false };
+  }
   // One word alone is less sure: "Noah" codes the name, not the person "Noah Fischer".
   const narrowed = wordCount(shown) === 1 ? config.singleWordTypes[type] : undefined;
   if (narrowed) {
@@ -136,6 +144,16 @@ function mergeGroup(
     return { ...base, type: narrowed, agreement, treatment: treatment === "ignore" ? "label" : treatment, value: shown, fromRegistry: false };
   }
   return { ...base, agreement, treatment: treat(agreement), value: shown, fromRegistry: false };
+}
+
+/** True if the findings, overlapping one another, go from start to end without a gap. */
+function coversAll(findings: Finding[], start: number, end: number): boolean {
+  let reach = start;
+  for (const finding of [...findings].sort((a, b) => a.start - b.start)) {
+    if (finding.start > start && finding.start >= reach) return false;
+    reach = Math.max(reach, finding.end);
+  }
+  return findings.some((f) => f.start === start) && reach === end;
 }
 
 function wordCount(text: string): number {

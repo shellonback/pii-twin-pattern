@@ -50,10 +50,19 @@ def run_serve(path: str, host: str, port: int) -> int:
     import uvicorn
 
     from .analyzer import Analyzer
-    from .app import create_app
+    from .app import DEFAULT_MAX_CHARS, create_app
     from .config import load_config
 
-    app = create_app(lambda: Analyzer.from_config(load_config(path)))
+    # Two workers by default: one for the job's notes, one free for the question of a user who is waiting.
+    settings = {"PII_TWIN_MAX_CHARS": str(DEFAULT_MAX_CHARS), "PII_TWIN_WORKERS": "2"}
+    for name, default in settings.items():
+        raw = os.environ.get(name, default)
+        if not raw.isdigit() or int(raw) < 1:
+            logging.getLogger("pii_twin_recognizer").error("%s must be a positive integer, got %r", name, raw)
+            return 1
+        settings[name] = raw
+    workers = int(settings["PII_TWIN_WORKERS"])
+    app = create_app(lambda: Analyzer.from_config(load_config(path), workers), max_chars=int(settings["PII_TWIN_MAX_CHARS"]))
     uvicorn.run(app, host=host, port=port, log_config=None)
     return 0
 

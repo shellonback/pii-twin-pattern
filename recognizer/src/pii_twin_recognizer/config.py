@@ -37,6 +37,10 @@ class PatternSpec:
     name: str
     type: str
     options: dict[str, Any] = field(default_factory=dict)
+    # The project's own pattern: a regular expression instead of a Presidio class, with the confidence of its findings.
+    regex: str | None = None
+    # For a Presidio class: the least confidence of what it finds (None leaves its own scores).
+    score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -109,11 +113,25 @@ def _model(data: Any, index: int) -> ModelSpec:
 
 def _pattern(data: Any, index: int) -> PatternSpec:
     where = f"patterns[{index}]"
-    item = _mapping(data, where, required={"name", "type"}, optional={"options"})
+    item = _mapping(data, where, required={"name", "type"}, optional={"options", "regex", "score"})
+    regex = None
+    if "regex" in item:
+        if "options" in item:
+            raise ConfigError(f"{where} has a regex of its own: options are only for Presidio recognizers")
+        regex = _text(item["regex"], f"{where}.regex")
+        try:
+            re.compile(regex)
+        except re.error as error:
+            raise ConfigError(f"{where}.regex is not a valid regular expression: {error}") from error
+    score = item.get("score", None if regex is None else 0.85)
+    if score is not None and (isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 1):
+        raise ConfigError(f"{where}.score must be a number above 0 and up to 1")
     return PatternSpec(
         name=_text(item["name"], f"{where}.name"),
         type=_type(item["type"], f"{where}.type"),
         options=dict(_mapping(item.get("options", {}), f"{where}.options")),
+        regex=regex,
+        score=None if score is None else float(score),
     )
 
 

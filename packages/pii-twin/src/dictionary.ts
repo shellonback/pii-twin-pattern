@@ -35,6 +35,23 @@ function foldWithOffsets(text: string): Folded {
   return { text: folded, offsets };
 }
 
+/** Folded text with every run of white space as one space: a name split by a line break or two spaces is still found. */
+function foldSpaced(text: string): Folded {
+  const source = foldWithOffsets(text);
+  let spaced = "";
+  const offsets: number[] = [];
+  let inSpace = false;
+  for (let i = 0; i < source.text.length; i++) {
+    const space = /\s/u.test(source.text[i]!);
+    if (space && inSpace) continue;
+    inSpace = space;
+    spaced += space ? " " : source.text[i]!;
+    offsets.push(source.offsets[i]!);
+  }
+  offsets.push(source.offsets[source.text.length]!);
+  return { text: spaced, offsets };
+}
+
 /** The name without a trailing legal form: "Bluefin Logistics Ltd." → "Bluefin Logistics". */
 export function stripLegalForm(name: string, legalForms: readonly string[]): string {
   for (const form of [...legalForms].sort((a, b) => b.length - a.length)) {
@@ -70,7 +87,7 @@ export interface Dictionary {
 
 /** Prepares the project's known names once, usually when the service starts. */
 export function buildDictionary(names: readonly KnownName[], config: PiiTwinConfig): Dictionary {
-  const allowed = new Set(config.allowList.map(fold));
+  const allowed = new Set(config.allowList.map((word) => foldSpaced(word.trim()).text));
   const entries = new Map<string, { name: KnownName; variants: Variant[] }>();
   const keyOf = (name: KnownName): string => `${name.type}\u0000${name.value.trim()}`;
 
@@ -80,7 +97,7 @@ export function buildDictionary(names: readonly KnownName[], config: PiiTwinConf
     if (name.type === EntityTypes.COMPANY) forms.add(stripLegalForm(name.value, config.legalForms));
     const variants: Variant[] = [];
     for (const form of forms) {
-      const needle = fold(form);
+      const needle = foldSpaced(form).text;
       if (needle && !allowed.has(needle)) variants.push({ needle, singleWord: !/\s/u.test(form) });
     }
     return variants;
@@ -98,7 +115,7 @@ export function buildDictionary(names: readonly KnownName[], config: PiiTwinConf
       return entries.size;
     },
     find(text) {
-      const source = foldWithOffsets(text);
+      const source = foldSpaced(text);
       const candidates: Finding[] = [];
       for (const { name, variants } of entries.values()) {
         for (const { needle, singleWord } of variants) {

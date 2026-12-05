@@ -114,3 +114,10 @@ test("names in the allow list never enter the dictionary", () => {
   const dictionary = buildDictionary([{ value: "Bluefin Logistics", type: "COMPANY" }], defineConfig({ allowList: ["Bluefin Logistics"] }));
   assert.equal(dictionary.size, 0);
 });
+
+test("line breaks, double and non-breaking spaces do not hide a name", () => {
+  for (const text of ["Emma  Clarke", "Emma\nClarke", "Emma\u00a0Clarke", "Emma \t\r\n Clarke"]) {
+    assert.deepEqual(found(`Call ${text} now`), [text], JSON.stringify(text));
+  }
+  assert.deepEqual(found("Call Emma  Clarke", [{ value: "Emma   Clarke", type: "PERSON" }]), ["Emma  Clarke"]);
+});

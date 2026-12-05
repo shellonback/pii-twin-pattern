@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { PiiTwinConfig } from "./config.ts";
-import type { CodeStore, CursorStore, ExitLog, ExitRecord, ExitStage, PairStore, RememberedNames } from "./contracts.ts";
+import type { CodeStore, CursorStore, ExitLog, ExitRecord, ExitStage, FailedNotes, PairStore, RememberedNames } from "./contracts.ts";
 import { decrypt, deriveKeys, encrypt, fingerprint, type VaultKeys } from "./crypto.ts";
 import { fold, stripLegalForm } from "./dictionary.ts";
 import { seal } from "./protected.ts";
@@ -21,6 +21,7 @@ export interface Vault {
   pairs: PairStore;
   remembered: RememberedNames;
   cursor: CursorStore;
+  failed: FailedNotes;
   exits: ExitLog;
   /** Keyed hash of a source text, to notice when the note changes. */
   hashSource(text: string): string;
@@ -42,7 +43,15 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS exits (
     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, status TEXT NOT NULL, prompt_hash TEXT, counts TEXT,
     codes TEXT, bare_codes TEXT, stage TEXT, reason TEXT);
+  CREATE INDEX IF NOT EXISTS exits_created ON exits (created_at);
+  CREATE TABLE IF NOT EXISTS failed_notes (id TEXT PRIMARY KEY, reason TEXT NOT NULL, failed_at TEXT NOT NULL);
 `;
+
+// Same rules as the dictionary: "BLUEFIN LOGISTICS" and "Bluefin Logistics Ltd" are one value.
+function identityOf(keys: VaultKeys, config: PiiTwinConfig, type: EntityType, value: string): string {
+  const name = type === EntityTypes.COMPANY ? stripLegalForm(value, config.legalForms) : value;
+  return fingerprint(keys.fingerprint, type, fold(name).trim().replace(/\s+/gu, " "));
+}
 
 /** Opens the vault, creating its tables the first time. */
 export function openVault({ path, key, config }: VaultOptions): Vault {
@@ -52,11 +61,7 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
   db.exec(SCHEMA);
   checkKey(db, keys);
 
-  // Same rules as the dictionary: "BLUEFIN LOGISTICS" and "Bluefin Logistics Ltd" are one value.
-  const identity = (type: EntityType, value: string): string => {
-    const name = type === EntityTypes.COMPANY ? stripLegalForm(value, config.legalForms) : value;
-    return fingerprint(keys.fingerprint, type, fold(name).trim().replace(/\s+/gu, " "));
-  };
+  const identity = (type: EntityType, value: string): string => identityOf(keys, config, type, value);
   const now = () => new Date().toISOString();
 
   const codes: CodeStore = {
@@ -159,6 +164,19 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     },
   };
 
+  const failed: FailedNotes = {
+    async list() {
+      return (db.prepare("SELECT id FROM failed_notes ORDER BY failed_at, rowid").all() as { id: string }[]).map((row) => row.id);
+    },
+    async add(id, reason) {
+      db.prepare("INSERT INTO failed_notes (id, reason, failed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET reason = excluded.reason").run(
+        id, reason, now());
+    },
+    async remove(id) {
+      return db.prepare("DELETE FROM failed_notes WHERE id = ?").run(id).changes > 0;
+    },
+  };
+
   const exits: ExitLog = {
     async sent({ prompt, counts, codes: sentCodes, bareCodes }) {
       const id = randomUUID();
@@ -179,6 +197,9 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
       const rows = db.prepare("SELECT * FROM exits ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as ExitRow[];
       return rows.map(toExit);
     },
+    async prune(before) {
+      return Number(db.prepare("DELETE FROM exits WHERE created_at < ?").run(before).changes);
+    },
   };
 
   return {
@@ -186,10 +207,59 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
     pairs,
     remembered,
     cursor,
+    failed,
     exits,
     hashSource: (text) => fingerprint(keys.fingerprint, "source", text),
     close: () => db.close(),
   };
+}
+
+export interface RotateKeyOptions {
+  path: string;
+  /** The key the vault was written with. */
+  key: Uint8Array;
+  /** The key it will need from now on: 32 bytes. */
+  newKey: Uint8Array;
+  config: PiiTwinConfig;
+}
+
+/**
+ * Writes the vault again under a new key, in one transaction: codes keep their numbers and values.
+ * Run it with the service stopped. Source hashes cannot be made again without the notes, so the job
+ * reads every note once more and regenerates its pair; exit records keep the fingerprints of the old key.
+ * Returns how many values were encrypted again.
+ */
+export function rotateVaultKey({ path, key, newKey, config }: RotateKeyOptions): number {
+  const old = deriveKeys(key);
+  const next = deriveKeys(newKey);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    const check = db.prepare("SELECT value FROM meta WHERE key = 'key_check'").get() as { value: string } | undefined;
+    if (check?.value !== fingerprint(old.fingerprint, "key-check")) throw new Error("The vault key does not match this vault");
+    return transaction(db, () => {
+      const codes = db.prepare("SELECT code, type, value FROM codes").all() as { code: string; type: string; value: Uint8Array }[];
+      for (const row of codes) {
+        const value = decrypt(old.encrypt, row.value, row.code);
+        db.prepare("UPDATE codes SET fingerprint = ?, value = ? WHERE code = ?").run(
+          identityOf(next, config, row.type, value), encrypt(next.encrypt, value, row.code), row.code);
+      }
+      const names = db.prepare("SELECT fingerprint, type, value, created_at FROM remembered ORDER BY rowid").all() as (RememberedRow & { created_at: string })[];
+      db.exec("DELETE FROM remembered");
+      for (const row of names) {
+        const value = decrypt(old.encrypt, row.value, row.fingerprint);
+        const id = identityOf(next, config, row.type, value);
+        db.prepare("INSERT INTO remembered (fingerprint, type, value, created_at) VALUES (?, ?, ?, ?)").run(
+          id, row.type, encrypt(next.encrypt, value, id), row.created_at);
+      }
+      // No pair matches its note any more: each is made again the first time it is read.
+      db.exec("UPDATE pairs SET source_hash = ''; DELETE FROM meta WHERE key = 'job_cursor'");
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'key_check'").run(fingerprint(next.fingerprint, "key-check"));
+      return codes.length + names.length;
+    });
+  } finally {
+    db.close();
+  }
 }
 
 type PairRow = {

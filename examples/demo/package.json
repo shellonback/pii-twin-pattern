@@ -10,7 +10,8 @@
   },
   "scripts": {
     "seed": "node --disable-warning=ExperimentalWarning seed.ts --reset",
-    "start": "node --disable-warning=ExperimentalWarning server.ts"
+    "start": "node --disable-warning=ExperimentalWarning server.ts",
+    "measure": "node --disable-warning=ExperimentalWarning measure.ts"
   },
   "dependencies": {
     "@shellonback/pii-twin": "*"

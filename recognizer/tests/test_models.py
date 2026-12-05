@@ -88,3 +88,58 @@ def test_download_fetches_the_pinned_revision_and_pickle_files_only_when_allowed
         {"repo_id": "example/ner", "revision": COMMIT, "allow_patterns": FILES + PICKLE_FILES},
     ]
     assert not any(pattern.endswith((".bin", ".pt", ".pkl")) for pattern in FILES)
+
+
+def test_with_two_workers_a_second_text_does_not_wait_for_the_first(tiny_model_dir):
+    import threading
+
+    spec = ModelSpec(name="example/tiny-ner", revision=COMMIT, labels={"PER": "PERSON"}, window=8, overlap=3)
+    model = NerModel.from_parts(
+        spec, AutoModelForTokenClassification.from_pretrained(tiny_model_dir), AutoTokenizer.from_pretrained(tiny_model_dir), workers=2,
+    )
+    # The first text holds one pipeline until released, like a long note of the job.
+    busy, free = model._pipes.get(), model._pipes.get()
+    started, release = threading.Event(), threading.Event()
+
+    def slow(text):
+        started.set()
+        assert release.wait(10)
+        return busy(text)
+
+    model._pipes.put(slow)
+    model._pipes.put(free)
+    results = {}
+    long_note = threading.Thread(target=lambda: results.update(note=model.find("Call Emma Clarke")))
+    long_note.start()
+    assert started.wait(10)
+    try:
+        (question,) = model.find("Order Emma Clarke")
+        assert long_note.is_alive()
+    finally:
+        release.set()
+        long_note.join(10)
+    assert (question.start, question.end) == (6, 17)
+    assert [(f.start, f.end) for f in results["note"]] == [(5, 16)]
+
+
+def test_many_texts_at_once_get_the_findings_of_one_at_a_time(tiny_model_dir):
+    from concurrent.futures import ThreadPoolExecutor
+
+    spec = ModelSpec(name="example/tiny-ner", revision=COMMIT, labels={"PER": "PERSON"}, window=8, overlap=3)
+    model = NerModel.from_parts(
+        spec, AutoModelForTokenClassification.from_pretrained(tiny_model_dir), AutoTokenizer.from_pretrained(tiny_model_dir), workers=3,
+    )
+    texts = [" ".join(["call"] * n + ["emma", "clarke"] + ["order"] * (20 - n)) for n in range(20)] * 5
+    expected = [[(f.start, f.end) for f in model.find(text)] for text in texts]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        found = list(pool.map(lambda text: [(f.start, f.end) for f in model.find(text)], texts))
+    assert found == expected
+    assert all(len(spans) == 1 for spans in found)
+
+
+def test_a_model_needs_at_least_one_worker(tiny_model_dir):
+    spec = ModelSpec(name="example/tiny-ner", revision=COMMIT, labels={"PER": "PERSON"}, window=8, overlap=3)
+    with pytest.raises(ValueError, match="workers"):
+        NerModel.from_parts(
+            spec, AutoModelForTokenClassification.from_pretrained(tiny_model_dir), AutoTokenizer.from_pretrained(tiny_model_dir), workers=0,
+        )

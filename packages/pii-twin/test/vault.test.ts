@@ -8,7 +8,7 @@ import { defineConfig } from "../src/config.ts";
 import { decrypt, deriveKeys, encrypt, VaultIntegrityError } from "../src/crypto.ts";
 import { seal } from "../src/protected.ts";
 import type { Pair } from "../src/types.ts";
-import { openVault } from "../src/vault.ts";
+import { openVault, rotateVaultKey } from "../src/vault.ts";
 
 const config = defineConfig();
 const key = randomBytes(32);
@@ -195,3 +195,55 @@ test("codes and pairs can be listed by the project's backend, newest first", asy
   await vault.pairs.save(pair("b"));
   assert.deepEqual((await vault.pairs.list()).map((p) => p.id), ["b", "a"]);
 });
+
+test("notes the job could not protect are kept once, oldest first, and removed", async () => {
+  const vault = memory();
+  await vault.failed.add("n2", "too slow");
+  await vault.failed.add("n1", "too long");
+  await vault.failed.add("n2", "too slow again");
+  assert.deepEqual(await vault.failed.list(), ["n2", "n1"]);
+  assert.equal(await vault.failed.remove("n2"), true);
+  assert.equal(await vault.failed.remove("n2"), false);
+  assert.deepEqual(await vault.failed.list(), ["n1"]);
+});
+
+test("old records of the exit register can be deleted", async () => {
+  const vault = memory();
+  const old = await vault.exits.failed({ stage: "provider", reason: "down" });
+  const limit = new Date(Date.now() + 1).toISOString();
+  while (new Date().toISOString() <= limit) await new Promise((resolve) => setTimeout(resolve, 1));
+  const recent = await vault.exits.sent({ prompt: "Hello", counts: {}, codes: [], bareCodes: [] });
+  assert.equal(await vault.exits.prune(limit), 1);
+  assert.equal(await vault.exits.get(old), undefined);
+  assert.equal((await vault.exits.get(recent))?.status, "success");
+});
+
+test("a vault moves to a new key: codes and values stay, pairs are made again", withFile(async (path) => {
+  const first = openVault({ path, key, config });
+  const person = await first.codes.codeFor("PERSON", "Emma Clarke");
+  const company = await first.codes.codeFor("COMPANY", "Bluefin Logistics Ltd");
+  await first.remembered.add({ value: "Emma Clarke", type: "PERSON" });
+  await first.cursor.set("42");
+  await first.pairs.save({
+    id: "n1", sourceHash: first.hashSource("Call Emma Clarke"), text: seal(`Call [[${person}]]`), spans: [],
+    versions: { recognizer: "r1", config: "c1" }, createdAt: new Date().toISOString(),
+  });
+  first.close();
+
+  const newKey = randomBytes(32);
+  assert.throws(() => rotateVaultKey({ path, key: randomBytes(32), newKey, config }), /key does not match/);
+  assert.equal(rotateVaultKey({ path, key, newKey, config }), 3);
+
+  assert.throws(() => openVault({ path, key, config }), /key does not match/);
+  const second = openVault({ path, key: newKey, config });
+  assert.equal(await second.codes.valueOf(person), "Emma Clarke");
+  assert.equal(await second.codes.codeFor("PERSON", "emma clarke"), person);
+  assert.equal(await second.codes.codeFor("COMPANY", "Bluefin Logistics"), company);
+  assert.equal(await second.codes.codeFor("PERSON", "Noah Fischer"), "PERSON_2");
+  assert.deepEqual(await second.remembered.list(), [{ value: "Emma Clarke", type: "PERSON" }]);
+  assert.equal((await second.codes.list()).find((entry) => entry.code === person)?.remembered, true);
+  // The job starts from the first note again, and no saved hash matches its note.
+  assert.equal(await second.cursor.get(), undefined);
+  assert.notEqual((await second.pairs.get("n1"))?.sourceHash, second.hashSource("Call Emma Clarke"));
+  second.close();
+}));

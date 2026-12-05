@@ -84,3 +84,20 @@ def test_logs_never_contain_the_text(parts, caplog):
         http.post("/analyze", json={"text": "Call Emma Clarke at emma@example.com"})
     assert "Analyzed mode=full chars=36 findings=2" in caplog.text
     assert "Emma" not in caplog.text and "emma@" not in caplog.text
+
+
+def test_a_text_longer_than_the_limit_is_refused_before_any_work(parts, caplog):
+    model, patterns = parts
+    app = create_app(lambda: Analyzer([model], patterns, "abc123def456"), max_chars=10)
+    with caplog.at_level(logging.WARNING, logger="pii_twin_recognizer"), TestClient(app) as http:
+        assert http.post("/analyze", json={"text": "0123456789"}).status_code == 200
+        calls = model.calls
+        assert http.post("/analyze", json={"text": "Emma Clarke"}).status_code == 413
+    assert model.calls == calls
+    assert "Refused mode=full chars=11" in caplog.text
+    assert "Emma" not in caplog.text
+
+
+def test_a_limit_below_one_is_refused():
+    with pytest.raises(ValueError, match="max_chars"):
+        create_app(lambda: None, max_chars=0)

@@ -20,11 +20,12 @@ type Piece = { piece: string; type: string; score?: number };
 
 /** Finds fixed pieces as whole words; it can go down, and records each call's options. */
 function fakeRecognizer(pieces: Piece[]) {
-  const control = { down: false, calls: [] as { mode: string | undefined; timeout: number | undefined }[] };
+  const control = { down: false, failOn: undefined as string | undefined, calls: [] as { mode: string | undefined; timeout: number | undefined }[] };
   const recognizer: Recognizer = {
     async analyze(text, options = {}) {
       control.calls.push({ mode: options.mode, timeout: options.timeout });
       if (control.down) throw new RecognizerError("unreachable", "Recognizer unreachable");
+      if (control.failOn !== undefined && text.includes(control.failOn)) throw new RecognizerError("timeout", "Recognizer did not answer within 10000 ms");
       const findings: Finding[] = [];
       for (const { piece, type, score = 0.95 } of pieces) {
         const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${piece}(?![\\p{L}\\p{N}])`, "gu");
@@ -368,4 +369,41 @@ test("an answer that arrives later is revealed against the record of its sending
   await vault.codes.codeFor("PERSON", "Noah Fischer");
   assert.equal(await gate.reveal("Call [[PERSON_1]], not [[PERSON_2]].", exit), "Call Emma Clarke, not [[PERSON_2]].");
   await assert.rejects(gate.reveal("Call [[PERSON_1]]", "missing"), /No successful sending/);
+});
+
+test("a code typed in the question is plain text: never recorded, never revealed", async (t) => {
+  const { gate, vault } = await setup(t, {
+    pieces: PEOPLE,
+    notes: { n1: "Emma Clarke is leaving the company." },
+    answer: (prompt) => `You wrote: ${prompt.split("Question: ")[1]}`,
+  });
+  // PERSON_1 is in the vault, from a note this question does not use.
+  const { answer, prompt, exit } = await gate.ask("Repeat [[PERSON_1]] and PERSON_1 for Harbor Freight");
+  assert.match(prompt, /Repeat \[\[PERSON_1\]\] and PERSON_1 for \[\[COMPANY_1\]\]/);
+  assert.equal(answer, "You wrote: Repeat [[PERSON_1]] and PERSON_1 for Harbor Freight");
+  const record = await vault.exits.get(exit);
+  assert.deepEqual(record?.codes, ["COMPANY_1"]);
+  assert.deepEqual(record?.counts, { COMPANY: 1 });
+  assert.equal(await gate.reveal("[[PERSON_1]]", exit), "[[PERSON_1]]");
+});
+
+test("a typed code is revealed only when the protection sent the same code", async (t) => {
+  const { gate } = await setup(t, {
+    pieces: PEOPLE,
+    notes: { n1: "Emma Clarke called." },
+    answer: () => "[[PERSON_1]] called.",
+  });
+  // The note in the prompt already shows this value to the user: nothing new is given away.
+  assert.equal((await gate.ask("Who is [[PERSON_1]]?", { notes: ["n1"] })).answer, "Emma Clarke called.");
+});
+
+test("one question that cannot be protected fails alone: the gate stays open", async (t) => {
+  const { gate, control, prompts, vault } = await setup(t, { pieces: PEOPLE });
+  control.failOn = "very long";
+  await assert.rejects(gate.ask("A very long question"), (error: unknown) => error instanceof RecognizerError && !(error instanceof GateClosedError));
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(gate.status(), { open: true, failures: 0, retrying: false });
+  const [last] = await vault.exits.list({ limit: 1 });
+  assert.equal(last?.stage, "protect");
+  assert.equal((await gate.ask("Did Emma Clarke call?")).answer, "OK");
 });

@@ -50,6 +50,15 @@ export interface CursorStore {
   set(cursor: string | undefined): Promise<void>;
 }
 
+/** Notes the job could not protect: it tries them again at every round. */
+export interface FailedNotes {
+  /** Ids, oldest failure first. */
+  list(): Promise<string[]>;
+  add(id: string, reason: string): Promise<void>;
+  /** False if the note was not there. */
+  remove(id: string): Promise<boolean>;
+}
+
 /** Where a passage through the gate stopped. */
 export type ExitStage = "closed" | "protect" | "provider";
 
@@ -80,6 +89,8 @@ export interface ExitLog {
   get(id: string): Promise<ExitRecord | undefined>;
   /** Most recent first. */
   list(options?: { limit?: number; offset?: number }): Promise<ExitRecord[]>;
+  /** Deletes the records older than the ISO 8601 timestamp; their answers can no longer be revealed. Returns how many. */
+  prune(before: string): Promise<number>;
 }
 
 /** Notes of the adopting project, implemented by its adapter. */

@@ -4,6 +4,7 @@ import { VaultIntegrityError } from "./crypto.ts";
 import { fold } from "./dictionary.ts";
 import type { Protected } from "./protected.ts";
 import type { Logger, Twin } from "./twin.ts";
+import type { MaskedSpan } from "./types.ts";
 
 /** Milliseconds between attempts to reopen, failures before the log turns to error, and the question timeout. */
 export interface GateRetry {
@@ -50,7 +51,11 @@ export interface GateAnswer {
 }
 
 export interface Gate {
-  /** Protects the question, adds the notes' pairs, checks everything and sends it; the answer comes back in clear. */
+  /**
+   * Protects the question, adds the notes' pairs, checks everything and sends it; the answer comes back in clear.
+   * If the protection fails nothing is sent: the gate closes (GateClosedError) when a service is down,
+   * otherwise only this request fails, with the error of the protection.
+   */
   ask(question: string, options?: { notes?: readonly string[] }): Promise<GateAnswer>;
   /** Puts back the values of an answer that arrives later, checked against the record of its sending. */
   reveal(answer: string, exit: string): Promise<string>;
@@ -102,6 +107,18 @@ export function createGate(options: GateOptions): Gate {
     return new GateClosedError(closed.reason, { cause: error });
   }
 
+  /** After a failed protection: the gate closes only if a service is down; a single bad request fails alone. */
+  async function refused(error: unknown): Promise<unknown> {
+    if (error instanceof VaultIntegrityError) return shut(error);
+    try {
+      // The same check that reopens the gate: recognizer, project registry and vault all answer.
+      await twin.refresh();
+    } catch (down) {
+      return shut(down instanceof VaultIntegrityError ? down : error);
+    }
+    return error;
+  }
+
   async function reopen(): Promise<void> {
     const state = closed;
     if (!state?.retrying) return;
@@ -149,10 +166,18 @@ export function createGate(options: GateOptions): Gate {
     return lines;
   }
 
-  async function valuesOf(text: string): Promise<Map<string, string>> {
+  /** Adds the codes the protection put in a text: only these stand for a value in this sending. */
+  function issue(spans: readonly MaskedSpan[], issued: Set<string>): void {
+    for (const { replacement } of spans) {
+      const code = /^\[\[(.+)\]\]$/.exec(replacement)?.[1];
+      if (code !== undefined) issued.add(code);
+    }
+  }
+
+  async function valuesOf(text: string, issued: ReadonlySet<string>): Promise<Map<string, string>> {
     const values = new Map<string, string>();
     for (const [, code] of text.matchAll(CODE_IN_TEXT)) {
-      if (values.has(code!)) continue;
+      if (values.has(code!) || !issued.has(code!)) continue;
       const value = await codes.valueOf(code!);
       if (value !== undefined) values.set(code!, value);
     }
@@ -167,17 +192,19 @@ export function createGate(options: GateOptions): Gate {
   }
 
   /** Numbers, codes and fingerprint of a prompt: what the register keeps. */
-  function receipt(prompt: string) {
+  function receipt(prompt: string, issued: ReadonlySet<string>) {
     // A code counts once per value, like "2 people"; a label has no value, so each one counts.
     const counts: Record<string, number> = {};
     const seen = new Set<string>();
     for (const match of prompt.matchAll(MASK_IN_TEXT)) {
-      if (match[1] !== undefined && seen.has(match[0])) continue;
+      if (match[1] !== undefined && (seen.has(match[0]) || !issued.has(match[0].slice(2, -2)))) continue;
       seen.add(match[0]);
       const type = match[1] ?? match[2]!;
       counts[type] = (counts[type] ?? 0) + 1;
     }
-    const sentCodes = [...new Set([...prompt.matchAll(CODE_IN_TEXT)].map((match) => match[1]!))];
+    // A code somebody typed in a question or a note was not put there by the protection: it is plain text,
+    // never recorded and never revealed, or anyone could read the code table by asking for its codes.
+    const sentCodes = [...new Set([...prompt.matchAll(CODE_IN_TEXT)].map((match) => match[1]!))].filter((code) => issued.has(code));
     // A bare code already written in the prompt is plain text (e.g. a user named PERSON_3), not a code.
     const literal = new Set(prompt.replace(CODE_IN_TEXT, " ").match(BARE_CODE) ?? []);
     return { prompt, counts, codes: sentCodes, bareCodes: sentCodes.filter((code) => !literal.has(code)) };
@@ -211,15 +238,19 @@ export function createGate(options: GateOptions): Gate {
         throw new GateClosedError(closed.reason);
       }
       let prompt: Protected;
+      const issued = new Set<string>();
       try {
         // Not ready yet: one refresh now, so the gate opens at once or closes with the real reason.
         if (!twin.ready()) await twin.refresh();
         // The question is new text, never seen by the job: it runs the models like a note.
         const asked = await twin.protect(question, { mode: "full", timeout: retry.questionTimeout });
+        issue(asked.spans, issued);
         const pairs = [];
         for (const id of notes) {
           const pair = await twin.pair(id);
-          if (pair) pairs.push(pair.text);
+          if (!pair) continue;
+          pairs.push(pair.text);
+          issue(pair.spans, issued);
         }
         const parts: string[] = [];
         if (options.instructions?.trim()) parts.push(options.instructions.trim());
@@ -227,16 +258,17 @@ export function createGate(options: GateOptions): Gate {
         if (pairs.length > 0) parts.push(`Notes:\n${pairs.map((text, i) => `[${i + 1}] ${text}`).join("\n")}`);
         parts.push(`Question: ${asked.text}`);
         let composed = parts.join("\n\n");
-        const legend = legendOf(composed, await valuesOf(composed));
+        const legend = legendOf(composed, await valuesOf(composed, issued));
         if (legend.length > 0) composed += `\n\nPossible links between codes:\n${legend.join("\n")}`;
 
         // Final check on everything that leaves: patterns and dictionary, a few milliseconds.
         const checked = await twin.protect(composed, { mode: "patterns" });
         if (checked.spans.length > 0) logger.warn(`Final check covered ${checked.spans.length} more values before sending`);
+        issue(checked.spans, issued);
         prompt = checked.text;
       } catch (error) {
         await failed("protect", error);
-        throw shut(error);
+        throw await refused(error);
       }
 
       let answer: string;
@@ -248,7 +280,7 @@ export function createGate(options: GateOptions): Gate {
       }
       try {
         // Recorded only once the AI service accepted it; the record then checks the answer.
-        const exit = await exits.sent(receipt(prompt));
+        const exit = await exits.sent(receipt(prompt, issued));
         return { answer: await reveal(answer, exit), prompt, exit };
       } catch (error) {
         throw shut(error);

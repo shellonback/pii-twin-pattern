@@ -1,5 +1,6 @@
 import { configVersion, type PiiTwinConfig } from "./config.ts";
 import type { NameSource, NoteSource, Recognizer } from "./contracts.ts";
+import { VaultIntegrityError } from "./crypto.ts";
 import { buildDictionary, fold, type Dictionary } from "./dictionary.ts";
 import { createProtector, type Protection, type Protector } from "./protect.ts";
 import type { AnalyzeMode, KnownName, Note, Pair, PairVersions } from "./types.ts";
@@ -38,10 +39,12 @@ export interface JobReport {
   regenerated: number;
   deleted: number;
   unchanged: number;
+  /** Notes skipped because they could not be protected: nothing of them goes out, and the next round tries again. */
+  failed: number;
 }
 
 export interface Twin {
-  /** Refreshes, runs a first round for notes changed while stopped, then starts the timers. */
+  /** Refreshes and starts the timers; the first round, for notes changed while stopped, runs in the background: await runJob() to wait for it. */
   start(): Promise<void>;
   /** Stops the timers and waits for the running round. */
   stop(): Promise<void>;
@@ -66,6 +69,7 @@ interface State {
   dictionary: Dictionary;
   protector: Protector;
   config: string;
+  types: PiiTwinConfig["types"];
 }
 
 /** Keeps pairs and dictionary up to date in the background. */
@@ -118,7 +122,7 @@ export function createTwin(options: TwinOptions): Twin {
     const dictionary = buildDictionary([...projectNames, ...remembered], effective);
     const protector = createProtector({ config: effective, dictionary, recognizer, codes: vault.codes });
     const changed = state?.config !== undefined && state.config !== configVersion(effective);
-    state = { dictionary, protector, config: configVersion(effective) };
+    state = { dictionary, protector, config: configVersion(effective), types: effective.types };
     recognizerVersion = version;
     logger.info(
       `Refreshed: ${dictionary.size} names, ${allowList.length} allowed words, ${forgotten} codes forgotten` +
@@ -137,12 +141,22 @@ export function createTwin(options: TwinOptions): Twin {
     return protection;
   }
 
+  /** True if the pair still shows, outside its codes and labels, a name the dictionary learned after it was made. */
+  function showsKnownName(used: State, pair: Pair): boolean {
+    return used.dictionary.find(pair.text).some(
+      (found) => (used.types[found.type] ?? "label") !== "keep" && pair.spans.every((span) => found.end <= span.start || found.start >= span.end),
+    );
+  }
+
   /** Makes the pair of a note, unless an up-to-date one already exists. */
   async function pairOf(note: Note): Promise<{ pair: Pair; made: boolean }> {
     const used = current();
     const sourceHash = vault.hashSource(note.text);
     const existing = await vault.pairs.get(note.id);
-    if (existing && existing.sourceHash === sourceHash && recognizerVersion !== undefined && isCurrent(existing.versions, currentVersions(used, recognizerVersion))) {
+    if (
+      existing && existing.sourceHash === sourceHash && recognizerVersion !== undefined &&
+      isCurrent(existing.versions, currentVersions(used, recognizerVersion)) && !showsKnownName(used, existing)
+    ) {
       return { pair: existing, made: false };
     }
     const protection = await protectWith(used, note.text, "full");
@@ -155,20 +169,62 @@ export function createTwin(options: TwinOptions): Twin {
       createdAt: new Date().toISOString(),
     };
     await vault.pairs.save(pair);
+    await vault.failed.remove(note.id);
     return { pair, made: true };
+  }
+
+  /** One note of the job: true if its pair was made, false if it was current, undefined if the note was skipped. */
+  async function attempt(note: Note): Promise<boolean | undefined> {
+    try {
+      return (await pairOf(note)).made;
+    } catch (error) {
+      if (error instanceof VaultIntegrityError) throw error;
+      // Recognizer down: every note would fail, so the round stops here and the cursor stays.
+      try {
+        await recognizer.version();
+      } catch {
+        throw error;
+      }
+      // Only this note fails (too long, too slow): skipped, so it cannot hold back the ones after it.
+      const reason = error instanceof Error ? error.message : String(error);
+      await vault.failed.add(note.id, reason);
+      logger.error(`Note ${note.id} could not be protected and is skipped: ${reason}`);
+      return undefined;
+    }
   }
 
   async function round(): Promise<JobReport> {
     if (!state) await refresh();
-    const report: JobReport = { protected: 0, regenerated: 0, deleted: 0, unchanged: 0 };
+    const report: JobReport = { protected: 0, regenerated: 0, deleted: 0, unchanged: 0, failed: 0 };
+    // Each note is tried once per round, wherever it comes up.
+    const tried = new Set<string>();
+    const count = (made: boolean | undefined, as: "protected" | "regenerated"): void => {
+      if (made === undefined) report.failed++;
+      else if (made) report[as]++;
+      else if (as === "protected") report.unchanged++;
+    };
 
-    // New and changed notes: the cursor moves only after the whole batch is saved.
+    // Notes skipped in earlier rounds.
+    for (const id of await vault.failed.list()) {
+      if (stopping) break;
+      tried.add(id);
+      const note = await notes.get(id);
+      if (note) {
+        count(await attempt(note), "protected");
+      } else {
+        await vault.failed.remove(id);
+        if (await vault.pairs.delete(id)) report.deleted++;
+      }
+    }
+
+    // New and changed notes: the cursor moves only after the whole batch is saved or skipped.
     for (;;) {
       const cursor = await vault.cursor.get();
       const batch = await notes.changedSince(cursor, schedule.batchSize);
       for (const note of batch.notes) {
-        if ((await pairOf(note)).made) report.protected++;
-        else report.unchanged++;
+        if (tried.has(note.id)) continue;
+        tried.add(note.id);
+        count(await attempt(note), "protected");
       }
       await vault.cursor.set(batch.cursor);
       if (batch.notes.length < schedule.batchSize || stopping) break;
@@ -186,8 +242,8 @@ export function createTwin(options: TwinOptions): Twin {
         if (!note) {
           // Safety net: a note deleted without noteDeleted() loses its pair here.
           if (await vault.pairs.delete(id)) report.deleted++;
-        } else if ((await pairOf(note)).made) {
-          report.regenerated++;
+        } else if (!tried.has(id)) {
+          count(await attempt(note), "regenerated");
         }
       }
     }
@@ -211,8 +267,8 @@ export function createTwin(options: TwinOptions): Twin {
 
   async function jobTick(): Promise<void> {
     const report = await logged("Job round", runJob);
-    if (report && report.protected + report.regenerated + report.deleted > 0) {
-      logger.info(`Job round: ${report.protected} protected, ${report.regenerated} regenerated, ${report.deleted} deleted`);
+    if (report && report.protected + report.regenerated + report.deleted + report.failed > 0) {
+      logger.info(`Job round: ${report.protected} protected, ${report.regenerated} regenerated, ${report.deleted} deleted, ${report.failed} failed`);
     }
     // The next round is planned after this one ends, so rounds never overlap.
     if (started) jobTimer = setTimeout(jobTick, schedule.jobEvery);
@@ -225,7 +281,8 @@ export function createTwin(options: TwinOptions): Twin {
       stopping = false;
       await logged("Refresh", refresh);
       refreshTimer = setInterval(() => void logged("Refresh", refresh), schedule.refreshEvery);
-      await jobTick();
+      // Not awaited: a large archive must not keep the service from starting.
+      void jobTick();
     },
 
     async stop() {
@@ -249,6 +306,7 @@ export function createTwin(options: TwinOptions): Twin {
     },
 
     async noteDeleted(id) {
+      await vault.failed.remove(id);
       await vault.pairs.delete(id);
     },
 

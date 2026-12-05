@@ -36,8 +36,17 @@ const vault = openVault({ path: join(import.meta.dirname, "vault.sqlite"), key, 
 const recognizer = createHttpRecognizer({ url: recognizerUrl });
 const twin = createTwin({ config, vault, recognizer, notes: project.notes, names: project.names });
 
+/** What the mock writes back: the codes of the question, as an AI service that saw only codes would. */
+function mockAnswer(prompt: string): string {
+  const codes = (text: string) => [...new Set(text.match(/\[\[[A-Z][A-Z0-9_]*_\d+\]\]/g) ?? [])];
+  const asked = codes(prompt.split("\n\nQuestion: ").at(-1) ?? "");
+  const about = (asked.length > 0 ? asked : codes(prompt)).slice(0, 3);
+  if (about.length === 0) return "Mock answer: the prompt held no codes, so there is no name to put back.";
+  return `Mock answer: I saw only codes. I can tell you about ${about.join(" and ")}, but not who they are.`;
+}
+
 // Mock of the AI service: the demo shows what would leave, without sending it anywhere.
-const provider = createMockProvider();
+const provider = createMockProvider({ answer: mockAnswer });
 const gate = createGate({
   twin,
   codes: vault.codes,
@@ -47,7 +56,25 @@ const gate = createGate({
   instructions: "You help the sales team. Answer from the notes.",
 });
 
-const page = readFileSync(join(import.meta.dirname, "public", "index.html"));
+// The vault pages show values in clear: a page of another site, open in the same browser, must not reach them.
+// DEMO_HOSTS adds the names the sidecar is reached by when HOST is not the loopback.
+const names = ["127.0.0.1", "localhost", "[::1]"].includes(host) ? ["127.0.0.1", "localhost", "[::1]"] : [host];
+const allowedHosts = new Set([...names.map((name) => `${name}:${port}`), ...(process.env["DEMO_HOSTS"] ?? "").split(",").map((name) => name.trim()).filter(Boolean)]);
+
+/** Why a request is refused before it is read, or undefined if it may pass. */
+function refusal(request: IncomingMessage): { status: number; error: string } | undefined {
+  if (!allowedHosts.has(request.headers.host ?? "")) return { status: 403, error: "Unknown host" };
+  const origin = request.headers.origin;
+  if (origin !== undefined && !allowedHosts.has(origin.replace(/^https?:\/\//, ""))) return { status: 403, error: "Request from another site" };
+  // A form of another site cannot send JSON without asking first.
+  if (request.method === "POST" && !/^application\/json\b/i.test(request.headers["content-type"] ?? "")) {
+    return { status: 415, error: "content-type must be application/json" };
+  }
+  return undefined;
+}
+
+// Read at each request: an edit to the page shows on reload.
+const page = (): Buffer => readFileSync(join(import.meta.dirname, "public", "index.html"));
 // Example questions of the test set, shown on the page.
 const questions = (JSON.parse(readFileSync(join(import.meta.dirname, "data.json"), "utf8")).questions as { text: string; case: string }[])
   .map(({ text, case: about }) => ({ text, case: about }));
@@ -71,20 +98,24 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://demo");
+  const refused = refusal(request);
+  if (refused) return send(response, refused.status, { error: refused.error });
   try {
     if (request.method === "GET" && url.pathname === "/") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(page);
+      response.end(page());
     } else if (request.method === "POST" && url.pathname === "/api/ask") {
       const { question } = await readJson(request);
       if (typeof question !== "string" || !question.trim()) return send(response, 400, { error: "question is required" });
       const notes = project.search(question);
       try {
         const result = await gate.ask(question, { notes });
-        // Clients get only the prompt and the answer; the register record stays on the sidecar.
-        send(response, 200, { notes, prompt: result.prompt, answer: result.answer, exitId: result.exit });
+        // Clients get the prompt and the answer; the register record stays on the sidecar.
+        // rawAnswer is the answer before the names were put back: the mock always gives the same one for a prompt.
+        send(response, 200, { notes, prompt: result.prompt, answer: result.answer, rawAnswer: mockAnswer(result.prompt), exitId: result.exit });
       } catch (error) {
         const [exit] = await vault.exits.list({ limit: 1 });
+        // 503: the gate is closed for everyone; 502: only this question failed, in the protection or at the AI service.
         const status = error instanceof GateClosedError ? 503 : 502;
         send(response, status, { notes, error: error instanceof Error ? error.message : String(error), exitId: exit?.id });
       }
@@ -123,6 +154,7 @@ const server = createServer(async (request, response) => {
   }
 });
 
+// The first round runs in the background: questions are answered at once, each note protected when it is needed.
 await twin.start();
 server.listen(port, host, () => console.log(`PII Twin demo on http://${host}:${port}`));
 

@@ -1,6 +1,8 @@
 """NER models chosen in the configuration: download once, then load only from the model volume."""
 
+import copy
 import logging
+import queue
 from typing import Any
 
 from .config import ModelSpec
@@ -20,12 +22,15 @@ class ModelMissing(RuntimeError):
 class NerModel:
     """One token-classification model, read in overlapping windows."""
 
-    def __init__(self, spec: ModelSpec, pipe: Any):
+    def __init__(self, spec: ModelSpec, pipes: list[Any]):
         self.spec = spec
-        self._pipe = pipe
+        # A pipeline serves one text at a time; with several, a long note does not make a question wait.
+        self._pipes: queue.Queue = queue.Queue()
+        for pipe in pipes:
+            self._pipes.put(pipe)
 
     @classmethod
-    def load(cls, spec: ModelSpec) -> "NerModel":
+    def load(cls, spec: ModelSpec, workers: int = 1) -> "NerModel":
         """Loads the pinned revision from the volume, never from the internet."""
         from transformers import AutoModelForTokenClassification, AutoTokenizer
 
@@ -47,19 +52,27 @@ class NerModel:
             raise ModelMissing(
                 f"Model {spec.name} at revision {spec.revision[:12]} is not in the model volume: run the download command"
             ) from error
-        return cls.from_parts(spec, model, tokenizer)
+        return cls.from_parts(spec, model, tokenizer, workers)
 
     @classmethod
-    def from_parts(cls, spec: ModelSpec, model: Any, tokenizer: Any) -> "NerModel":
+    def from_parts(cls, spec: ModelSpec, model: Any, tokenizer: Any, workers: int = 1) -> "NerModel":
         from transformers import pipeline
 
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
         tokenizer.model_max_length = spec.window
+        model = model.eval()
+        # The weights are only read, so every pipeline shares them: more workers cost no more memory.
+        # A tokenizer keeps state while it works, so each pipeline has its own copy.
         # One label per whole word, the most confident of its pieces: "Bluefin" is never split into "Blue" + "fin".
-        pipe = pipeline(
-            "token-classification", model=model.eval(), tokenizer=tokenizer,
-            aggregation_strategy="max", stride=spec.overlap, device="cpu",
-        )
-        return cls(spec, pipe)
+        pipes = [
+            pipeline(
+                "token-classification", model=model, tokenizer=tokenizer if index == 0 else copy.deepcopy(tokenizer),
+                aggregation_strategy="max", stride=spec.overlap, device="cpu",
+            )
+            for index in range(workers)
+        ]
+        return cls(spec, pipes)
 
     def declared(self) -> dict[str, list[str]]:
         """Types this model can give, by source."""
@@ -68,8 +81,13 @@ class NerModel:
     def find(self, text: str) -> list[Finding]:
         if not text.strip():
             return []
+        pipe = self._pipes.get()
+        try:
+            entities = pipe(text)
+        finally:
+            self._pipes.put(pipe)
         findings = []
-        for entity in self._pipe(text):
+        for entity in entities:
             kind = self.spec.labels.get(entity["entity_group"])
             if kind is not None:
                 findings.append(

@@ -3,7 +3,7 @@ export * from "./types.ts";
 export type * from "./contracts.ts";
 export * from "./config.ts";
 export { buildDictionary, fold, stripLegalForm, type Dictionary } from "./dictionary.ts";
-export { openVault, type Vault, type VaultOptions } from "./vault.ts";
+export { openVault, rotateVaultKey, type RotateKeyOptions, type Vault, type VaultOptions } from "./vault.ts";
 export { createProtector, type Protection, type Protector, type ProtectorOptions } from "./protect.ts";
 export { createGate, DEFAULT_RETRY, GateClosedError, type Gate, type GateAnswer, type GateOptions, type GateRetry, type GateStatus } from "./gate.ts";
 export { VaultIntegrityError } from "./crypto.ts";
