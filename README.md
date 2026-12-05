@@ -1,161 +1,198 @@
-# PII Twin
+# PII Twin Pattern
 
-**An architectural pattern to mask personal data in LLM-based applications.**
+**An architectural pattern, with a reference implementation, for protecting documents before they reach an LLM.**
 
-Every note or document in a project has a **protected twin**, created when the text comes in or changes. Only the twin goes out to the external service (an AI model, a translation, summary or search service). The user always reads the real names.
+Anonymization tools and NER models already exist. What we were missing at Shellonback was a pattern around them: one that decides *when* a document gets protected, keeps references consistent *across* documents, and controls *what* actually reaches the LLM. This repository is that pattern, as we use it, with code you can run.
+
+## The idea in one example
+
+Every document gets a **protected twin**, made when the document comes in or changes and saved for later. Only twins are sent out.
 
 ```
-NOTE      Call with Emma Clarke of Bluefin Logistics, 42 Harbor Road. Call Liam back: liam@bluefin.example
-TWIN      Call with [[PERSON_14]] of [[COMPANY_292]], [ADDRESS]. Call [[PERSON_615]] back: [EMAIL]
+doc-1   Meeting notes. Emma Clarke of Bluefin Logistics Ltd approved the renewal for 2027.
+        Send the contract to emma.clarke@bluefin.example.
+twin    Meeting notes. [[PERSON_1]] of [[COMPANY_1]] approved the renewal for 2027.
+        Send the contract to [EMAIL].
 
-QUESTION  When do I call Liam back?      →  sent: When do I call [[PERSON_615]] back?
-ANSWER    Call [[PERSON_615]] of [[COMPANY_292]] back on Thursday
-THE USER  Call Liam of Bluefin Logistics back on Thursday
+doc-2   Support ticket. Bluefin Logistics reported a late delivery.
+        Emma Clarke asked for a call back on +44 20 7946 0958.
+twin    Support ticket. [[COMPANY_1]] reported a late delivery.
+        [[PERSON_1]] asked for a call back on [PHONE].
 ```
 
-## The problem
+- **People and companies get stable codes.** `[[PERSON_1]]` is Emma Clarke in every document of the project, so the LLM can still reason across texts. This is **reversible pseudonymization**: the project can turn a code back into the name.
+- **Emails, phone numbers, IBANs and addresses become labels.** `[EMAIL]` has no entry in the code map, so the system cannot restore it.
+- **The code map stays in the project, encrypted.** It never goes out with a prompt.
+- **A single exit sends the text.** It checks each twin against its document, runs a final check on the whole prompt, and sends nothing if protection cannot be completed.
 
-LLM-based applications send notes and documents to external services, and with them the personal data they contain. Masking the text on every request is slow, since a model must read it each time, and it cannot be checked in advance: what goes out is known only after it has gone.
+Recognition can miss things (false negatives), so coverage has to be measured on your own documents. This is not anonymization, and it does not make a project compliant by itself.
 
-## Goals
+## Try it in two minutes
 
-- No personal data reaches the external service in plain text: neither direct data (names, emails, phone numbers) nor indirect data (addresses, websites).
-- Answers to the user show the real names.
-- Analysis runs on the server, once per text, not on every question.
-- What will go out can be checked and measured in advance across the whole archive.
+Requirements: Node ≥ 22.18. No Docker, no API key, no network after `npm install`.
+
+```bash
+git clone https://github.com/shellonback/pii-twin-pattern.git
+cd pii-twin-pattern
+npm install
+npm run quickstart
+```
+
+[`examples/quickstart/quickstart.ts`](examples/quickstart/quickstart.ts) runs the real library on the two invented documents above and prints, in order: the originals, the two twins, the code map, the exact prompt the LLM would receive, the answer before and after the names are put back, and a send that is blocked. Abridged output:
+
+```
+4. A question: this is the whole text the AI service receives
+asked     What did Emma Clarke agree, and how do I reach her?
+
+Answer from the documents.
+
+Values in [[double brackets]] are hidden: write them exactly as given.
+
+Notes:
+[1] Meeting notes. [[PERSON_1]] of [[COMPANY_1]] approved the renewal for 2027. Send the contract to [EMAIL].
+[2] Support ticket. [[COMPANY_1]] reported a late delivery. [[PERSON_1]] asked for a call back on [PHONE].
+
+Question: What did [[PERSON_1]] agree, and how do I reach her?
+
+5. The answer: codes turn back into names, labels stay labels
+service   [[PERSON_1]] of [[COMPANY_1]] approved the renewal. Send the contract to [EMAIL] and call back on [PHONE].
+user      Emma Clarke of Bluefin Logistics Ltd approved the renewal. Send the contract to [EMAIL] and call back on [PHONE].
+
+6. A blocked send: doc-2 changes while the recognizer is down
+blocked   PII Twin gate is closed: Recognizer unreachable
+register  error, stage "protect", reason "Recognizer unreachable"
+service   received nothing (1 prompt in total, the one of step 4)
+```
+
+What is real and what is a stand-in in the quickstart:
+
+| Real library code | Stand-in, defined in the script |
+|---|---|
+| Twins, hashes and versions, code map, encrypted vault, gate, final check, exit register, putting names back | The recognizer: two regular expressions (email, phone). It has no NER model, so the names are found because they are in the project's registry |
+| | The LLM: a mock that answers with the codes it received. The repository ships no client for a real LLM |
+
+The [full demo](examples/demo/README.md) replaces the stand-in with the reference recognizer (NER model and patterns, in Docker) and adds a web page that shows each note next to its twin, the prompt, the code table and the register. It needs Docker and a one-time model download, so it takes longer than the quickstart.
 
 ## How it works
 
-![The protected pair](docs/flowchart.png)
+```mermaid
+flowchart LR
+    subgraph project["Your project"]
+        doc["Document<br/>new or changed"]
+        rec["Recognizer<br/>dictionary, NER, patterns"]
+        subgraph vault["Vault"]
+            twins[("Twins<br/>protected text,<br/>hash, versions")]
+            codes[("Code map<br/>encrypted")]
+        end
+        gate{{"Gate<br/>single exit,<br/>final check"}}
+        user["User"]
+    end
+    llm["LLM"]
 
-<sub>Editable version: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net or the draw.io extension for VS Code).</sub>
+    doc -->|"on intake or change"| rec
+    rec -->|"saves twin"| twins
+    rec <-->|"same value, same code"| codes
+    user -->|"question"| gate
+    twins -->|"twins only"| gate
+    gate -->|"codes and labels only"| llm
+    llm -->|"answer with codes"| gate
+    codes -.->|"names back"| gate
+    gate -->|"answer with names"| user
+```
 
-1. **Intake.** The dictionary of known names and the recognizer (NER models and patterns) analyze the text and create the twin.
-2. **Refresh.** If the configuration changes, a background job regenerates the old pairs.
-3. **Question.** Notes are searched on the originals, but their twins are taken; the question is protected too.
-4. **Final check.** The dictionary and the recognizer's patterns go over the whole prompt again, in a few milliseconds.
-5. **Send.** A single exit accepts only protected text.
-6. **Return.** Codes in the answer turn back into real names.
+1. **Intake.** When a document is new or changed, the dictionary of known names and the recognizer analyze it once. The twin is saved with the hash of the original and the versions that produced it.
+2. **Question.** The project searches its original documents, then hands the gate the ids. The gate takes their twins and protects the question too.
+3. **Final check.** The dictionary and the recognizer's patterns go over the whole prompt once more.
+4. **Send.** The gate sends the prompt, records the sending, and puts the names back into the answer.
 
-## Anonymize or pseudonymize
+A step-by-step flowchart is in [`docs/reference.md`](docs/reference.md#flowchart).
 
-Each project chooses the data types to find and how to treat them. By default:
+### What the code checks
 
-| Data | Treatment | Example |
-|---|---|---|
-| People and companies | **Pseudonymized**: stable, reversible code | `[[PERSON_615]]` → Liam |
-| Any other type found (emails, phone numbers, IBANs, addresses, websites…) | **Anonymized**: label without a code, never restored | `[EMAIL]`, `[ADDRESS]` |
-| Contacts in dedicated fields (address book, customer record) | **Excluded**: they never enter the texts that go out | — |
-| Types the project does not enable | Stay in plain text, e.g. cities: an area, not an identifier | `[ADDRESS], Springfield` |
-
-## The five rules
-
-| Rule | Meaning |
+| Rule | What the implementation does |
 |---|---|
-| **Pair** | Next to the original are stored the protected text, the findings (type, code, confidence), the hash of the original and the versions. |
-| **Hash** | If the original changes, the text does not go out until the pair is rebuilt. |
-| **Version** | If the configuration changes (models, patterns, thresholds, types, allow list), old pairs are regenerated. |
-| **Fail-closed** | If protection fails or the recognizer is down, nothing goes out. |
-| **Final check** | Before sending, the dictionary and the recognizer's patterns go over the whole text again: they cover names remembered later. |
+| **Hash** | Each twin stores a keyed hash (HMAC-SHA256) of its original. Before a twin is used, the hash of the current document is compared: if it differs, the twin is made again first. |
+| **Versions** | Each twin stores the recognizer's version and a fingerprint of the configuration (thresholds, types, allow list, legal forms). When either changes, a background job regenerates the old twins, and the gate does the same for any twin it reads. |
+| **Final check** | Before sending, the dictionary and the recognizer in patterns-only mode run on the complete prompt, instructions included. Anything they find is covered, and the gate logs how many values that was. It catches names learned after a twin was made; it does not run the NER models again. |
+| **Fail-closed** | If the question or a twin cannot be protected, nothing is sent. When a service is down (recognizer, project registry, vault) the gate closes for everyone and retries on a timer; when one text fails, only that request fails. Both leave a record. |
+| **Single exit** | `Provider.complete()` accepts only the `Protected` type, which only the library can produce. This is a compile-time guarantee: the project still has to route its LLM calls through the gate. |
+| **Reversal** | Only the codes placed in a prompt by the protection are turned back in its answer. A code typed by a user stays plain text, so nobody can read the code map by asking for codes. |
+| **Register** | Every passage through the gate is recorded with counts by type, the codes sent and a keyed fingerprint of the prompt. Values and prompts are not stored. |
 
-## Components
+The code map is encrypted at rest with AES-256-GCM; the key comes from the project's environment and is not stored in the vault. More rules and edge cases are in [`docs/reference.md`](docs/reference.md).
 
-| Component | Where | What it does |
-|---|---|---|
-| Recognizer service | Docker container, reachable only from the server | Finds position, type and confidence of personal data |
-| NER models | Plugged into the recognizer by configuration | Recognize people, places and companies from context |
-| Patterns | Enabled in the recognizer by configuration | Recognize data with a precise shape: emails, phone numbers, IBANs, websites, national IDs |
-| Code table | Project database | Same value, same code. Never leaves the project |
-| Pair store | Project database | Protected text, findings, hash, versions |
-| Pair job | Background | Protects new or changed texts, regenerates old ones |
-| Single exit | Library | Final check, send, return to real names |
+## Limits
 
-The reference recognizer is built on **Presidio Analyzer**. Replacement and return stay with the code table, which remembers codes over time and keeps them readable for the external service.
-
-## Recognizer models
-
-The pattern provides the structure: recognizer, code table and pair store. NER models and patterns are plugged into the recognizer through configuration: a project can use one or several, and enables only the patterns that fit its countries and data.
-
-### Multiple models
-
-| Option | Meaning |
+| It does | It does not |
 |---|---|
-| **Any model** | Any token-classification NER model can be added, declared by name, revision and the entity types it covers. |
-| **Side by side** | All models analyze the same text; a piece of data is covered if at least one of them finds it. |
-| **Entity types per model** | Each model can be limited to some types, e.g. one model on all types and extra models only on people and companies, the hardest data to find. |
-| **Long texts** | Texts longer than a model's window are split into overlapping windows, so a name cut at the edge is found whole in the next one. |
+| Send only text that passed through the gate, if the project routes its calls there | Find 100% of personal data: the recognizer has false negatives, and coverage must be measured on your documents |
+| Rebuild a twin whose document or configuration changed, before using it | Anonymize: codes are reversible by design, and pseudonymized data is still personal data |
+| Send nothing when protection cannot be completed | Prevent re-identification from context ("the CEO of the only shipping company in town") |
+| Let you inspect and measure what would leave, in advance | Make a project compliant with any regulation by itself |
+| Keep the code map encrypted and inside the project | Protect against someone who already controls the server and its key |
 
-Each extra model finds more data but costs time and memory, paid only once, when the text comes in. The service downloads the models when it starts. Choose models whose licence fits your project.
+This repository publishes no coverage figures. [`npm run measure`](examples/demo/README.md#measure-the-coverage) computes them for a test set you annotate, against the [test targets](docs/reference.md#test-targets) we use as a starting point.
 
-### Confidence threshold
+## Adopting it in another project
 
-Every finding comes with a confidence between 0 and 1, given by the model that found it.
+The pattern is the part to keep: twins made at intake, stable codes in an encrypted map, hash and versions on every twin, one exit with a final check. The components behind it are contracts, and each one can be replaced.
 
-| Threshold | Effect |
+| Component | Contract | What this repository ships | Replaceable with |
+|---|---|---|---|
+| Recognizer | `Recognizer` | An HTTP client and a Python service ([`recognizer/`](recognizer)) that combines [Microsoft Presidio](https://github.com/microsoft/presidio) pattern recognizers with Hugging Face token-classification NER models chosen by configuration | Anything that returns spans with a type and a confidence. For Italian texts, for example, a spaCy pipeline such as `it_core_news_lg` could sit behind the same contract; that integration is not included and would need a small adapter |
+| Documents and known names | `NoteSource`, `NameSource` | `createSqlAdapter`: five read-only queries on the project's own tables | Any source with an id, a text and a change date |
+| Vault | `Vault` | SQLite through `node:sqlite`, one file | Another store that implements the same interfaces |
+| LLM | `Provider` | `createMockProvider` only | Your own client, wrapped in `complete(prompt)` |
+
+The standard recognizer configuration ([`recognizer/models.example.yaml`](recognizer/models.example.yaml)) is set up for English. Other languages need their own model, language setting, phone regions and legal forms.
+
+Steps for a Node project:
+
+1. Start a recognizer with the models and patterns that fit your language and data.
+2. Point the adapter at your documents and at your registry of known names; add an allow list of words never to cover.
+3. Start the twin: it protects the existing documents in the background, then the new and changed ones.
+4. Replace direct calls to the LLM with `gate.ask(question, { notes: ids })`.
+5. Measure coverage on your own annotated texts before turning it on.
+
+```ts
+// key: 32 bytes from the environment; notes, names: your adapter; provider: your LLM client.
+const config = defineConfig();
+const vault = openVault({ path: "pii-twin-vault.sqlite", key, config });
+const recognizer = createHttpRecognizer({ url: recognizerUrl });
+const twin = createTwin({ config, vault, recognizer, notes, names });
+const gate = createGate({ twin, codes: vault.codes, exits: vault.exits, provider, config });
+await twin.start();
+
+const { answer, prompt } = await gate.ask(question, { notes: ids });
+```
+
+The complete version, with the SQL adapter, error handling and key rotation, is in the demo's [From the demo to a project](examples/demo/README.md#from-the-demo-to-a-project). Projects in other languages can call a small Node sidecar over HTTP, as the demo's [Python client](examples/demo/clients/ask.py) does.
+
+## Repository
+
+| Path | Content |
 |---|---|
-| **Cover: ≥ 0.5** | The data is replaced in the twin. 0.5 is a starting point to tune on your own texts: raising it removes false alarms but loses more data, lowering it covers more but also harmless words. |
-| **Remember: ≥ 0.8** | A value gets a code, and enters the dictionary, only if its type is set to be coded and its confidence is high. Below that it gets a label: a doubtful value never enters the code table, or its mistake would spread to every text. |
+| [`packages/pii-twin`](packages/pii-twin) | The library (TypeScript, no runtime dependencies): twin, vault, gate, dictionary, adapters |
+| [`recognizer`](recognizer) | The reference recognizer service (Python, FastAPI, Presidio, transformers), built as a Docker image |
+| [`examples/quickstart`](examples/quickstart) | The two-document script above |
+| [`examples/demo`](examples/demo) | The full demo: sidecar, web page, coverage measure |
+| [`docs/reference.md`](docs/reference.md) | Detailed rules, thresholds, test targets, vault security, interfaces, flowchart |
 
-## Test targets
+**Status.** This is a reference implementation at version 0.0.0: it runs from this repository, and its API may still change. The library is used from source through the workspace; the examples do not rely on a published npm package or Docker image.
 
-Before turning it on, each project measures coverage on its own texts, with data annotated by hand, and checks these targets:
+```bash
+npm run typecheck   # library types
+npm test            # library tests
+npm run quickstart  # the two-document script, with its own checks
+```
 
-| Criterion | Target |
-|---|---|
-| Names protected | ≥ 95% |
-| Contacts, addresses and postcodes | ≥ 98% |
-| Websites in plain text | about zero |
-| Wrong words in the dictionary | about zero |
-| Delay on each question | ≤ 1 s |
-| First protection of the archive | in background |
+## Contributing and reporting
 
-## Detailed rules
-
-- **Patterns.** They recognize data with a precise shape: emails, phone numbers, IBANs, credit cards, IP addresses, websites and national IDs of the countries the project enables. Fast and precise, but blind to names: that is why the NER models and the dictionary are needed.
-- **Dictionary.** The list of names already known, built from the project's registry (customers, suppliers) and enriched with the names the models find with certainty. It covers a name even where a model misses it.
-- **Companies.** The dictionary also stores the name without the legal form: "Bluefin Logistics Ltd" → "Bluefin Logistics".
-- **Short names.** A one-word name ("Grace", "Hope") is recognized only when capitalized.
-- **Allow list.** The project provides the words never to cover (brand, products, categories); it is part of the version.
-- **Recognizer down.** The service stops: new notes wait and the question is not sent, because it cannot be protected. Pairs already saved stay valid; nothing goes out until the recognizer is back.
-- **Malformed codes.** `[[PERSON 14]]`, `[PERSON_14]`, `[[person_14]]` turn back into "Emma Clarke"; a code that does not exist stays as it is.
-
-## Code table security
-
-- **Encryption at rest** (AES-256-GCM) of the values, with an HMAC fingerprint to find existing codes.
-- **Key** in a server environment variable, never in the database or in backups.
-- **Logs** only in numbers ("2 people, 1 email") and a text fingerprint, never the values.
-- **No export**: the recognizer listens only inside the server.
-
-## Interfaces
-
-| Interface | What it must do |
-|---|---|
-| `Recognizer` | `analyze(text)` → findings (start, end, type, confidence, source); has a `version` |
-| `CodeStore` | `codeFor(type, value)`, `valueOf(code)` |
-| `PairStore` | `get(id)`, `save(pair)`, `outdated(versions)` |
-| `NoteSource` | Reads the project's notes: `get(id)`, `changedSince(cursor)` |
-| `NameRegistry` | The project's known names: `names()`, `remember(name)` |
-| `Pair` | id, hash of the original, protected text, findings, versions (recognizer and configuration), date |
-| `Gate` | `send(text: Protected)` with the final check; `reveal(answer)` puts the values back |
-| `Provider` | Connection to the external service; receives only `Protected` text |
-
-## How a project adopts it
-
-1. Starts the recognizer with the chosen models, patterns and configuration.
-2. Creates the pair for every new or changed note or document.
-3. Provides the registry of known names and the allow list.
-4. Replaces direct calls to the external service with the `Gate`.
-5. Measures coverage on its own texts before turning it on.
-
-## What it guarantees and what it does not
-
-| Guarantees | Does not guarantee |
-|---|---|
-| No text goes out without passing through the single exit | That the recognizer finds 100% of the data: coverage is measured |
-| Only protected text with a matching hash goes out | Protection from re-identification through context |
-| If something fails, nothing goes out | Protection from whoever already controls the server |
-| You know in advance what will go out | That the external service does not invent a code: it stays as it is |
+- Questions, ideas and bugs: [open an issue](https://github.com/shellonback/pii-twin-pattern/issues). Use invented data only, never a real document.
+- Changes: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- Vulnerabilities: see [SECURITY.md](SECURITY.md); please do not report them in a public issue.
+- Conduct: see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-[MIT](LICENSE). NER models keep their own licences; Presidio is MIT.
+[MIT](LICENSE) for the code in this repository. NER models are downloaded by the recognizer at setup and are not part of the repository: each keeps its own licence, so check that the ones you configure fit your project. The model in the standard configuration, `dslim/distilbert-NER`, is published as Apache-2.0 on its model card and was trained on CoNLL-2003; the card does not state the terms of that dataset.

@@ -1,0 +1,17 @@
+{
+  "name": "@shellonback/pii-twin-quickstart",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PII Twin in one script: two synthetic documents, their twins, the prompt that leaves and a blocked send",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning quickstart.ts"
+  },
+  "dependencies": {
+    "@shellonback/pii-twin": "*"
+  }
+}

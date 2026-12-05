@@ -4,6 +4,9 @@
 # PromptOps session assets
 .promptops-assets/
 
+# Launch video: sources, audio and renders stay local
+video/
+
 # Node
 node_modules/
 dist/

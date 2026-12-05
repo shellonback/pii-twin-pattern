@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Library (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run quickstart
+      - run: npm run build
+
+  recognizer:
+    name: Recognizer (Python, in Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The same image the project runs, with the pinned and hashed dependencies.
+      - run: docker build --target test -t pii-twin-recognizer:test recognizer
+      - run: docker run --rm pii-twin-recognizer:test
+      - run: docker build --target runtime -t pii-twin-recognizer recognizer

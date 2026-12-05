@@ -3,6 +3,16 @@
   "version": "0.0.0",
   "description": "Protected twins of texts: only coded text reaches external services",
   "license": "MIT",
+  "author": "Shellonback (https://www.shellonback.com)",
+  "homepage": "https://github.com/shellonback/pii-twin-pattern#readme",
+  "bugs": {
+    "url": "https://github.com/shellonback/pii-twin-pattern/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shellonback/pii-twin-pattern.git",
+    "directory": "packages/pii-twin"
+  },
   "type": "module",
   "exports": {
     ".": {

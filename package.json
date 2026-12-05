@@ -3,6 +3,15 @@
   "private": true,
   "description": "Reference implementation of the PII Twin pattern",
   "license": "MIT",
+  "author": "Shellonback (https://www.shellonback.com)",
+  "homepage": "https://github.com/shellonback/pii-twin-pattern#readme",
+  "bugs": {
+    "url": "https://github.com/shellonback/pii-twin-pattern/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shellonback/pii-twin-pattern.git"
+  },
   "workspaces": [
     "packages/*",
     "examples/*"
@@ -14,6 +23,8 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
-    "demo": "npm run build -w @shellonback/pii-twin && npm start -w @shellonback/pii-twin-demo"
+    "quickstart": "npm run -s build -w @shellonback/pii-twin && npm run -s start -w @shellonback/pii-twin-quickstart",
+    "demo": "npm run build -w @shellonback/pii-twin && npm start -w @shellonback/pii-twin-demo",
+    "measure": "npm run build -w @shellonback/pii-twin && npm run measure -w @shellonback/pii-twin-demo"
   }
 }
