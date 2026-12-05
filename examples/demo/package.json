@@ -1,0 +1,19 @@
+{
+  "name": "@shellonback/pii-twin-demo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local demo of PII Twin: a sidecar with a read-only adapter, the gate and a web page",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "seed": "node --disable-warning=ExperimentalWarning seed.ts --reset",
+    "start": "node --disable-warning=ExperimentalWarning server.ts",
+    "measure": "node --disable-warning=ExperimentalWarning measure.ts"
+  },
+  "dependencies": {
+    "@shellonback/pii-twin": "*"
+  }
+}

@@ -1,0 +1,25 @@
+# PromptOps context snapshot
+.promptops/
+
+# PromptOps session assets
+.promptops-assets/
+
+# Launch video: sources, audio and renders stay local
+video/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+.venv/
+
+# Local configuration and data: never in the repo
+.env
+.env.*
+!.env.example
+recognizer/models.yaml
+*.sqlite
+*.sqlite-*

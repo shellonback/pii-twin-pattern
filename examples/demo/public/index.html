@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PII Twin demo</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0d1016; --surface: #141821; --line: #252c3a; --ink: #e4e7ee; --muted: #8791a3;
+    --code: rgba(110, 168, 254, .14); --code-ink: #8fb8ff; --label: rgba(240, 170, 70, .14); --label-ink: #f2b867;
+    --ok: #3ecf8e; --err: #f4766c;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.55 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 24px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  nav button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; font: inherit; color: var(--muted); cursor: pointer; }
+  nav button:hover { color: var(--ink); }
+  nav button.active { background: var(--surface); color: var(--ink); }
+  #status { margin-left: auto; font-size: 13px; color: var(--ok); }
+  #status.closed { color: var(--err); }
+  .repo { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; text-decoration: none; }
+  .repo:hover { color: var(--ink); }
+  main { padding: 28px 24px 60px; max-width: 1200px; margin: 0 auto; }
+  .hidden { display: none !important; }
+  button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--code-ink); outline-offset: 2px; }
+
+  .lead { font-size: 19px; margin: 0 0 6px; max-width: 50em; }
+  .legend { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+  h2.gap { margin-top: 32px; }
+  textarea { width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
+  textarea::placeholder { color: #5b6577; }
+  textarea:focus { outline: none; border-color: var(--muted); }
+  .send { margin-top: 10px; padding: 7px 16px; border: 0; border-radius: 8px; background: var(--ink); color: var(--bg); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+  .send:disabled { opacity: .45; }
+  .ask { display: grid; grid-template-columns: minmax(260px, 320px) 1fr; gap: 32px; align-items: start; }
+  .ask > * { min-width: 0; }
+  .examples { margin-top: 24px; }
+  .examples button { display: block; width: 100%; padding: 7px 0; border: 0; border-top: 1px solid var(--line); background: none; color: var(--muted); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .examples button:hover { color: var(--ink); }
+
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
+  th { font-size: 13px; font-weight: 400; color: var(--muted); }
+  .mono { font-family: var(--mono); font-size: 13px; }
+  .success { color: var(--ok); } .error { color: var(--err); }
+
+  /* Before and after: the original on the left, its twin on the right. */
+  .ba { display: grid; grid-template-columns: 1fr 32px 1fr; align-items: stretch; }
+  .ba + .ba { margin-top: 12px; }
+  .side { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; min-width: 0; }
+  .side h3 { margin: 0 0 6px; font-size: 13px; font-weight: 400; color: var(--muted); }
+  .side .text { white-space: pre-wrap; word-break: break-word; line-height: 1.8; }
+  .side.after .text { font: 14px/1.9 var(--mono); }
+  .arrow { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .below { grid-column: 1 / -1; }
+  /* A value in the original and what stands for it in the twin share a key: pointing at one lights both. */
+  .v { border-radius: 4px; padding: 1px 4px; cursor: default; }
+  .v.code { background: var(--code); color: var(--code-ink); }
+  .v.label { background: var(--label); color: var(--label-ink); }
+  .before .v { color: var(--ink); }
+  .v.on { outline: 1.5px solid currentColor; }
+  .before .v.code.on { outline-color: var(--code-ink); } .before .v.label.on { outline-color: var(--label-ink); }
+
+  /* The object behind a twin. */
+  details { margin-top: 6px; }
+  summary { display: inline-block; font: 12.5px var(--mono); color: var(--muted); cursor: pointer; }
+  summary:hover, details[open] summary { color: var(--ink); }
+  .code-box { position: relative; margin-top: 6px; }
+  pre.json { margin: 0; max-height: 480px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #090b10; color: #c5ccda; font: 12.5px/1.6 var(--mono); overflow: auto; }
+  pre.json .k { color: #8fb8ff; } pre.json .s { color: #a8dba0; } pre.json .n { color: #f2b867; } pre.json .b { color: #e59bd2; }
+  .copy { position: absolute; top: 8px; right: 8px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font: 12px var(--mono); cursor: pointer; }
+  .copy:hover { color: var(--ink); }
+
+  .step { margin: 28px 0 10px; }
+  .step:first-child { margin-top: 0; }
+  .step span { font-weight: 400; color: var(--muted); }
+  .prompt { max-height: 360px; overflow: auto; }
+
+  @media (max-width: 900px) {
+    .ba { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); height: 28px; }
+    .ask { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>PII Twin demo</h1>
+  <nav>
+    <button data-tab="twin" class="active">Twin</button>
+    <button data-tab="ask">Ask</button>
+    <button data-tab="codes">Codes</button>
+    <button data-tab="register">Register</button>
+  </nav>
+  <span id="status">…</span>
+  <a class="repo" href="https://github.com/shellonback/pii-twin-pattern" target="_blank" rel="noopener">
+    <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+    shellonback/pii-twin-pattern
+  </a>
+</header>
+
+<main>
+  <section id="twin">
+    <p class="lead">Every note has a protected twin. The original never leaves the project: only the twin can be sent to an AI service.</p>
+    <p class="legend">
+      <span class="v code">[[PERSON_1]]</span> is a code: the same name always gets the same code, and the answer turns it back into the name.
+      <span class="v label">[EMAIL]</span> is a label: the value is gone and never comes back.
+    </p>
+
+    <h2>Try it</h2>
+    <textarea id="own" placeholder="Call Sofia Lindqvist of Northwind Traders on +44 20 7946 0958, or write to sofia@northwind.example"></textarea>
+    <button id="make" class="send">Make the twin</button>
+    <div id="own-result" style="margin-top: 14px"></div>
+
+    <h2 class="gap">The notes of the project</h2>
+    <div id="twins" class="muted">Loading…</div>
+  </section>
+
+  <section id="ask" class="ask hidden">
+    <div>
+      <h2>Question</h2>
+      <textarea id="question" placeholder="Ask about the notes"></textarea>
+      <button id="send" class="send">Send</button>
+      <div id="examples" class="examples"></div>
+    </div>
+    <div id="journey" class="muted">Ask a question to see what the project holds, what leaves, and what comes back.</div>
+  </section>
+
+  <section id="codes" class="hidden">
+    <p class="muted">The vault: which code stands for which name. It never leaves the project.</p>
+    <table><thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Remembered</th><th>Created</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="register" class="hidden">
+    <p class="muted">Every sending, also the refused ones: counts and codes, never the text.</p>
+    <div id="register-json"></div>
+    <table><thead><tr><th>Time</th><th>Status</th><th>Replaced</th><th>Codes sent</th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const time = (iso) => new Date(iso).toLocaleString();
+  // Codes in blue, labels in orange: what replaced the personal data.
+  // With keys, a code lights up together with the same code elsewhere in the card.
+  const marked = (text, keyed = false) => escape(text)
+    .replace(/\[\[[A-Z][A-Z0-9_]*_\d+\]\]/g, (m) => `<span class="v code"${keyed ? ` data-k="${m}"` : ""}>${m}</span>`)
+    .replace(/(?<!\[)\[[A-Z][A-Z0-9_]*\](?!\])/g, (m) => `<span class="v label">${m}</span>`);
+
+  // Before and after of one text. The twin is the original with some pieces replaced, so the text
+  // between the replacements is the same in both: that finds which piece each code or label stands for.
+  const MASK = /\[\[[A-Z][A-Z0-9_]*_\d+\]\]|(?<!\[)\[[A-Z][A-Z0-9_]*\](?!\])/g;
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let keys = 0;
+
+  function sides(original, twin, spans = []) {
+    const found = [];
+    let nextSpan = 0;
+    const masks = [...twin.matchAll(MASK)];
+    let match;
+    if (masks.length > 0 && masks.length <= 80 && original.length <= 20000) {
+      let pattern = "^", at = 0;
+      for (const mask of masks) {
+        pattern += `${literal(twin.slice(at, mask.index))}([\\s\\S]+?)`;
+        at = mask.index + mask[0].length;
+      }
+      match = new RegExp(`${pattern}${literal(twin.slice(at))}$`, "d").exec(original);
+    }
+    // No match (the note changed after its twin was made): both texts are shown without links.
+    if (!match) return { before: escape(original), after: marked(twin), codes: 0, labels: 0, found };
+    let before = "", after = "", fromOriginal = 0, fromTwin = 0, codes = 0, labels = 0;
+    masks.forEach((mask, i) => {
+      const [start, end] = match.indices[i + 1];
+      const value = original.slice(start, end);
+      before += escape(original.slice(fromOriginal, start));
+      after += escape(twin.slice(fromTwin, mask.index));
+      if (value === mask[0]) {
+        // Written like that in the original (a code somebody typed): plain text, nothing was replaced.
+        before += escape(value);
+        after += escape(mask[0]);
+      } else {
+        const code = mask[0].startsWith("[[");
+        // A code is one value wherever it appears; each label is a value of its own.
+        const key = code ? mask[0] : `label-${++keys}`;
+        if (code) codes++; else labels++;
+        const kind = code ? "code" : "label";
+        const type = code ? mask[0].slice(2, mask[0].lastIndexOf("_")) : mask[0].slice(1, -1);
+        // The confidence comes from the stored twin, which lists its replacements in the same order.
+        while (nextSpan < spans.length && spans[nextSpan].replacement !== mask[0]) nextSpan++;
+        const span = spans[nextSpan++];
+        found.push({
+          original: value,
+          twin: mask[0],
+          type,
+          treatment: kind,
+          // A code turns back into its value in the answer; a label never does.
+          comesBack: code,
+          ...(span ? { confidence: span.score } : {}),
+        });
+        before += `<span class="v ${kind}" data-k="${escape(key)}" title="becomes ${escape(mask[0])}">${escape(value)}</span>`;
+        after += `<span class="v ${kind}" data-k="${escape(key)}" title="${code ? "stands for" : "was"} ${escape(value)}">${escape(mask[0])}</span>`;
+      }
+      fromOriginal = end;
+      fromTwin = mask.index + mask[0].length;
+    });
+    return { before: before + escape(original.slice(fromOriginal)), after: after + escape(twin.slice(fromTwin)), codes, labels, found };
+  }
+
+  /** An object as indented JSON, coloured like code: keys, strings, numbers, true/false/null. */
+  function json(value) {
+    return escape(JSON.stringify(value, null, 2)).replace(
+      /(&quot;(?:\\.|[^\\&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g,
+      (match, string, colon, word, number) =>
+        string !== undefined ? `<span class="${colon ? "k" : "s"}">${string}</span>${colon ?? ""}`
+          : word !== undefined ? `<span class="b">${word}</span>` : `<span class="n">${number}</span>`,
+    );
+  }
+
+  /** The object behind a twin, closed at first. */
+  const jsonBlock = (value, open = false) =>
+    `<details${open ? " open" : ""}><summary>{ } JSON</summary><div class="code-box"><button class="copy" data-copy>Copy</button><pre class="json">${json(value)}</pre></div></details>`;
+
+  document.addEventListener("click", async (e) => {
+    const button = e.target.closest?.("[data-copy]");
+    if (!button) return;
+    await navigator.clipboard.writeText(button.nextElementSibling.textContent);
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = "Copy"; }, 1200);
+  });
+
+  /** One row: the original on the left, the twin on the right. */
+  function row(original, twin, { left = "", right = "", about, spans, arrow = "→", open = false } = {}) {
+    if (twin === undefined) {
+      return `<div class="ba"><div class="side before">${left}<div class="text">${escape(original)}</div></div><div class="arrow">${arrow}</div>
+        <div class="side after">${right}<div class="text muted">No twin yet: this note cannot leave.</div></div></div>`;
+    }
+    const view = sides(original, twin, spans);
+    // Only on this page: the vault never keeps an original value next to its twin.
+    const object = about === undefined ? "" : `<div class="below">${jsonBlock({ ...about, original, twin, found: view.found }, open)}</div>`;
+    return `<div class="ba"><div class="side before">${left}<div class="text">${view.before}</div></div><div class="arrow">${arrow}</div>
+      <div class="side after">${right}<div class="text">${view.after}</div></div>${object}</div>`;
+  }
+
+  // Pointing at a value lights it and what stands for it, on both sides and wherever the same code appears.
+  for (const [event, on] of [["mouseover", true], ["mouseout", false]]) {
+    document.addEventListener(event, (e) => {
+      const key = e.target.closest?.("[data-k]")?.dataset.k;
+      if (key === undefined) return;
+      const scope = e.target.closest("[data-scope]") ?? document;
+      scope.querySelectorAll("[data-k]").forEach((el) => { if (el.dataset.k === key) el.classList.toggle("on", on); });
+    });
+  }
+
+  async function makeTwin() {
+    const text = $("#own").value;
+    if (!text.trim()) return;
+    $("#make").disabled = true;
+    try {
+      const response = await fetch("/api/protect", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+      const body = await response.json();
+      $("#own-result").innerHTML = response.ok
+        ? row(text, body.text, { left: "<h3>Your text</h3>", right: "<h3>Its twin</h3>", about: {}, spans: body.spans, open: true })
+        : `<span class="muted">No twin was made: ${escape(body.error)}</span>`;
+    } finally {
+      $("#make").disabled = false;
+      status();
+    }
+  }
+
+  /** The question's twin, as it stands in the prompt. */
+  const askedIn = (prompt) => /\n\nQuestion: ([\s\S]*?)(?:\n\nPossible links between codes:|$)/.exec(prompt)?.[1] ?? "";
+
+  async function ask() {
+    const question = $("#question").value.trim();
+    if (!question) return;
+    $("#send").disabled = true;
+    try {
+      const response = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }) });
+      const body = await response.json();
+      if (response.ok) {
+        const [notes, pairs] = await Promise.all([fetch("/api/notes").then((r) => r.json()), fetch("/api/pairs").then((r) => r.json())]);
+        const used = body.notes.map((id) => ({ id, note: notes.find((n) => n.id === id), pair: pairs.find((p) => p.id === id) })).filter((u) => u.note);
+        // The whole passage as one object: what stays, what leaves, what the model answers and what is put back.
+        const asked = sides(question, askedIn(body.prompt)).found;
+        const replaced = [
+          ...asked.map((f) => ({ in: "question", ...f })),
+          ...used.flatMap((u) => (u.pair ? sides(u.note.text, u.pair.text, u.pair.spans).found.map((f) => ({ in: `note ${u.id}`, ...f })) : [])),
+        ];
+        const back = sides(body.answer, body.rawAnswer).found;
+        const sending = {
+          staysInTheProject: replaced.map(({ in: where, original, twin, type, treatment }) => ({ in: where, original, twin, type, treatment })),
+          sentToTheModel: { prompt: body.prompt },
+          theModelAnswers: body.rawAnswer,
+          putBackForTheUser: back.map(({ twin, original }) => ({ twin, original })),
+          neverPutBack: [...new Set(replaced.filter((f) => !f.comesBack).map((f) => f.twin))],
+          theUserReads: body.answer,
+        };
+        $("#journey").className = "";
+        $("#journey").dataset.scope = "";
+        $("#journey").innerHTML = `
+          <h2 class="step">1 · The question <span>is protected like a note</span></h2>
+          ${row(question, askedIn(body.prompt), { left: "<h3>What the user asked</h3>", right: "<h3>What is sent</h3>" })}
+          <h2 class="step">2 · The notes the project found <span>their twins are taken, never the originals</span></h2>
+          ${used.length ? used.map((u) => row(u.note.text, u.pair?.text, { left: `<h3>Note ${escape(u.id)}</h3>`, right: `<h3>Twin of ${escape(u.id)}</h3>`, spans: u.pair?.spans })).join("") : '<p class="muted">No note was used.</p>'}
+          <h2 class="step">3 · What leaves the project <span>the whole prompt, as the AI service receives it</span></h2>
+          <div class="side after"><div class="text prompt">${marked(body.prompt, true)}</div></div>
+          <h2 class="step">4 · What comes back <span>the codes of this sending turn into names, only for the user</span></h2>
+          ${row(body.answer, body.rawAnswer, { left: "<h3>The user reads</h3>", right: "<h3>The AI service wrote</h3>", arrow: "←" })}
+          ${jsonBlock(sending)}`;
+      } else {
+        $("#journey").className = "error";
+        $("#journey").textContent = `Nothing was sent: ${body.error}`;
+      }
+    } finally {
+      $("#send").disabled = false;
+      status();
+    }
+  }
+
+  const loaders = {
+    async twin() {
+      const [notes, pairs] = await Promise.all([fetch("/api/notes").then((r) => r.json()), fetch("/api/pairs").then((r) => r.json())]);
+      $("#twins").className = "";
+      $("#twins").innerHTML = notes.map((note) => {
+        const pair = pairs.find((p) => p.id === note.id);
+        return row(note.text, pair?.text, { left: `<h3>Note ${escape(note.id)}</h3>`, right: `<h3>Twin of ${escape(note.id)}</h3>`, about: { note: note.id }, spans: pair?.spans });
+      }).join("") || "No notes.";
+    },
+    async codes() {
+      const rows = await (await fetch("/api/codes")).json();
+      $("#codes tbody").innerHTML = rows.map((r) =>
+        `<tr><td class="mono">[[${escape(r.code)}]]</td><td>${escape(r.type)}</td><td>${escape(r.value)}</td><td>${r.remembered ? "yes" : "no"}</td><td class="muted">${escape(time(r.createdAt))}</td></tr>`).join("");
+    },
+    async register() {
+      const rows = await (await fetch("/api/exits")).json();
+      // The records as the vault keeps them: a hash of the prompt, counts and codes, or the reason of a refusal.
+      $("#register-json").innerHTML = jsonBlock(rows);
+      $("#register tbody").innerHTML = rows.map((r) => r.status === "success"
+        ? `<tr><td class="muted">${escape(time(r.createdAt))}</td><td class="success">sent</td><td>${escape(Object.entries(r.counts ?? {}).map(([type, n]) => `${n} ${type}`).join(", "))}</td><td class="mono">${escape((r.codes ?? []).join(", "))}</td></tr>`
+        : `<tr><td class="muted">${escape(time(r.createdAt))}</td><td class="error">refused</td><td colspan="2" class="muted">${escape(r.stage)}: ${escape(r.reason)}</td></tr>`).join("");
+    },
+  };
+
+  async function status() {
+    const { gate } = await (await fetch("/api/status")).json();
+    $("#status").textContent = gate.open ? "Gate open" : `Gate closed: ${gate.reason}`;
+    $("#status").className = gate.open ? "" : "closed";
+  }
+
+  document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b === button));
+    document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== button.dataset.tab));
+    loaders[button.dataset.tab]?.();
+  }));
+  // Each example fills the question, sent with Send; the case shows on hover.
+  async function examples() {
+    const list = await (await fetch("/api/questions")).json();
+    $("#examples").replaceChildren(...list.map((q) => {
+      const button = document.createElement("button");
+      button.textContent = q.text;
+      button.title = q.case;
+      button.addEventListener("click", () => { $("#question").value = q.text; $("#question").focus(); });
+      return button;
+    }));
+  }
+
+  $("#send").addEventListener("click", ask);
+  $("#make").addEventListener("click", makeTwin);
+  $("#own").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) makeTwin(); });
+  $("#question").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); });
+  status();
+  examples();
+  loaders.twin();
+</script>
+</body>
+</html>

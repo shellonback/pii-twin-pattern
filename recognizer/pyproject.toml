@@ -1,0 +1,23 @@
+[project]
+name = "pii-twin-recognizer"
+version = "0.1.0"
+description = "Reference recognizer of the PII Twin pattern: NER models and Presidio patterns behind an HTTP API"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi==0.165.0",
+  "huggingface-hub==2.5.0",
+  "presidio-analyzer==2.2.366",
+  "pyyaml==6.0.4",
+  "spacy==3.8.18",
+  "torch==2.15.0",
+  "transformers==5.25.1",
+  "uvicorn==0.55.0",
+]
+
+[project.optional-dependencies]
+test = ["httpx==0.29.0", "pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
