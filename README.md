@@ -1,10 +1,31 @@
-# PII Twin Pattern
+<div align="center">
+
+# 🔐 PII Twin Pattern
 
 **An architectural pattern, with a reference implementation, for protecting documents before they reach an LLM.**
 
+[![npm](https://img.shields.io/npm/v/@shellonback/pii-twin?logo=npm&color=cb3837)](https://www.npmjs.com/package/@shellonback/pii-twin)
+[![CI](https://img.shields.io/github/actions/workflow/status/shellonback/pii-twin-pattern/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/shellonback/pii-twin-pattern/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.18-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-library-3178C6?logo=typescript&logoColor=white)](packages/pii-twin)
+[![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-8b5cf6)](packages/pii-twin/package.json)
+
+[![Recognizer](https://img.shields.io/badge/recognizer-Python%20%C2%B7%20Presidio-3776AB?logo=python&logoColor=white)](recognizer)
+[![NER](https://img.shields.io/badge/NER-Hugging%20Face-FFD21E?logo=huggingface&logoColor=black)](recognizer/models.example.yaml)
+[![Docker](https://img.shields.io/badge/Docker-recognizer%20image-2496ED?logo=docker&logoColor=white)](recognizer)
+[![Vault](https://img.shields.io/badge/vault-SQLite%20%C2%B7%20AES--256--GCM-003B57?logo=sqlite&logoColor=white)](docs/reference.md)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4)](CONTRIBUTING.md)
+
+[**Quickstart**](#-try-it-in-two-minutes) · [**How it works**](#-how-it-works) · [**Limits**](#-limits) · [**Adopt it**](#-adopting-it-in-another-project) · [**Reference**](docs/reference.md)
+
+</div>
+
+---
+
 Anonymization tools and NER models already exist. What we were missing at Shellonback was a pattern around them: one that decides *when* a document gets protected, keeps references consistent *across* documents, and controls *what* actually reaches the LLM. This repository is that pattern, as we use it, with code you can run.
 
-## The idea in one example
+## 💡 The idea in one example
 
 Every document gets a **protected twin**, made when the document comes in or changes and saved for later. Only twins are sent out.
 
@@ -20,16 +41,18 @@ twin    Support ticket. [[COMPANY_1]] reported a late delivery.
         [[PERSON_1]] asked for a call back on [PHONE].
 ```
 
-- **People and companies get stable codes.** `[[PERSON_1]]` is Emma Clarke in every document of the project, so the LLM can still reason across texts. This is **reversible pseudonymization**: the project can turn a code back into the name.
-- **Emails, phone numbers, IBANs and addresses become labels.** `[EMAIL]` has no entry in the code map, so the system cannot restore it.
-- **The code map stays in the project, encrypted.** It never goes out with a prompt.
-- **A single exit sends the text.** It checks each twin against its document, runs a final check on the whole prompt, and sends nothing if protection cannot be completed.
+- 🔁 **People and companies get stable codes.** `[[PERSON_1]]` is Emma Clarke in every document of the project, so the LLM can still reason across texts. This is **reversible pseudonymization**: the project can turn a code back into the name.
+- 🏷️ **Emails, phone numbers, IBANs and addresses become labels.** `[EMAIL]` has no entry in the code map, so the system cannot restore it.
+- 🔒 **The code map stays in the project, encrypted.** It never goes out with a prompt.
+- 🚪 **A single exit sends the text.** It checks each twin against its document, runs a final check on the whole prompt, and sends nothing if protection cannot be completed.
 
-Recognition can miss things (false negatives), so coverage has to be measured on your own documents. This is not anonymization, and it does not make a project compliant by itself.
+> [!IMPORTANT]
+> Recognition can miss things (false negatives), so coverage has to be measured on your own documents. This is not anonymization, and it does not make a project compliant by itself.
 
-## Try it in two minutes
+## 🚀 Try it in two minutes
 
-Requirements: Node ≥ 22.18. No Docker, no API key, no network after `npm install`.
+> [!TIP]
+> Requirements: Node ≥ 22.18. No Docker, no API key, no network after `npm install`.
 
 ```bash
 git clone https://github.com/shellonback/pii-twin-pattern.git
@@ -73,7 +96,23 @@ What is real and what is a stand-in in the quickstart:
 
 The [full demo](examples/demo/README.md) replaces the stand-in with the reference recognizer (NER model and patterns, in Docker) and adds a web page that shows each note next to its twin, the prompt, the code table and the register. It needs Docker and a one-time model download, so it takes longer than the quickstart.
 
-## How it works
+## 🧭 How it works
+
+<p align="center">
+  <img src="docs/flowchart.png" alt="The protected pair: intake, refresh, question, final check, send and return" width="820">
+</p>
+
+<sub>Editable version: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net or the draw.io extension for VS Code). The chart shows the logic, not every code path: where a twin is missing or its hash does not match, the implementation first makes it again, and leaves the note out or stops the request only if that fails; what the final check finds is covered rather than rejected.</sub>
+
+1. 📥 **Intake.** When a document is new or changed, the dictionary of known names and the recognizer (NER models and patterns) analyze it once. The twin is saved with the hash of the original and the versions that produced it.
+2. 🔄 **Refresh.** When the recognizer's version or the configuration changes, a background job regenerates the old twins; the gate does the same for any twin it reads.
+3. ❓ **Question.** The project searches its original documents, then hands the gate the ids. The gate takes their twins and protects the question too.
+4. 🔎 **Final check.** The dictionary and the recognizer's patterns go over the whole prompt once more. If protection cannot be completed, nothing goes out.
+5. 📤 **Send.** A single exit accepts only protected text, sends it and records the sending.
+6. ↩️ **Return.** The codes in the answer turn back into real names; a code the gate did not place stays plain text.
+
+<details>
+<summary>Compact view (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
@@ -100,14 +139,9 @@ flowchart LR
     gate -->|"answer with names"| user
 ```
 
-1. **Intake.** When a document is new or changed, the dictionary of known names and the recognizer analyze it once. The twin is saved with the hash of the original and the versions that produced it.
-2. **Question.** The project searches its original documents, then hands the gate the ids. The gate takes their twins and protects the question too.
-3. **Final check.** The dictionary and the recognizer's patterns go over the whole prompt once more.
-4. **Send.** The gate sends the prompt, records the sending, and puts the names back into the answer.
+</details>
 
-A step-by-step flowchart is in [`docs/reference.md`](docs/reference.md#flowchart).
-
-### What the code checks
+### ✅ What the code checks
 
 | Rule | What the implementation does |
 |---|---|
@@ -121,7 +155,7 @@ A step-by-step flowchart is in [`docs/reference.md`](docs/reference.md#flowchart
 
 The code map is encrypted at rest with AES-256-GCM; the key comes from the project's environment and is not stored in the vault. More rules and edge cases are in [`docs/reference.md`](docs/reference.md).
 
-## Limits
+## 🚧 Limits
 
 | It does | It does not |
 |---|---|
@@ -133,7 +167,7 @@ The code map is encrypted at rest with AES-256-GCM; the key comes from the proje
 
 This repository publishes no coverage figures. [`npm run measure`](examples/demo/README.md#measure-the-coverage) computes them for a test set you annotate, against the [test targets](docs/reference.md#test-targets) we use as a starting point.
 
-## Adopting it in another project
+## 🧩 Adopting it in another project
 
 The pattern is the part to keep: twins made at intake, stable codes in an encrypted map, hash and versions on every twin, one exit with a final check. The components behind it are contracts, and each one can be replaced.
 
@@ -168,7 +202,7 @@ const { answer, prompt } = await gate.ask(question, { notes: ids });
 
 The complete version, with the SQL adapter, error handling and key rotation, is in the demo's [From the demo to a project](examples/demo/README.md#from-the-demo-to-a-project). Projects in other languages can call a small Node sidecar over HTTP, as the demo's [Python client](examples/demo/clients/ask.py) does.
 
-## Repository
+## 📁 Repository
 
 | Path | Content |
 |---|---|
@@ -178,7 +212,8 @@ The complete version, with the SQL adapter, error handling and key rotation, is 
 | [`examples/demo`](examples/demo) | The full demo: sidecar, web page, coverage measure |
 | [`docs/reference.md`](docs/reference.md) | Detailed rules, thresholds, test targets, vault security, interfaces, flowchart |
 
-**Status.** This is a reference implementation at version 0.0.0: it runs from this repository, and its API may still change. The library is used from source through the workspace; the examples do not rely on a published npm package or Docker image.
+> [!NOTE]
+> **Status.** This is a reference implementation at version 0.1.0, and its API may still change. The library is prepared for npm as [`@shellonback/pii-twin`](packages/pii-twin/README.md); the examples use it from source through the workspace and do not rely on a published npm package or Docker image.
 
 ```bash
 npm run typecheck   # library types
@@ -186,13 +221,13 @@ npm test            # library tests
 npm run quickstart  # the two-document script, with its own checks
 ```
 
-## Contributing and reporting
+## 🤝 Contributing and reporting
 
 - Questions, ideas and bugs: [open an issue](https://github.com/shellonback/pii-twin-pattern/issues). Use invented data only, never a real document.
 - Changes: see [CONTRIBUTING.md](CONTRIBUTING.md).
 - Vulnerabilities: see [SECURITY.md](SECURITY.md); please do not report them in a public issue.
 - Conduct: see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-## License
+## 📄 License
 
 [MIT](LICENSE) for the code in this repository. NER models are downloaded by the recognizer at setup and are not part of the repository: each keeps its own licence, so check that the ones you configure fit your project. The model in the standard configuration, `dslim/distilbert-NER`, is published as Apache-2.0 on its model card and was trained on CoNLL-2003; the card does not state the terms of that dataset.
