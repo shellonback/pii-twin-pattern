@@ -48,6 +48,7 @@ function fakeRecognizer(pieces: Piece[]) {
 function fakeProvider(answer: (prompt: string) => string = () => "OK") {
   const prompts: Protected[] = [];
   const provider: Provider = {
+    name: "fake-ai",
     async complete(prompt) {
       prompts.push(prompt);
       return answer(prompt);
@@ -331,14 +332,20 @@ test("a successful sending leaves numbers, codes and a fingerprint in the regist
   const record = await vault.exits.get(exit);
   assert.equal(record?.status, "success");
   assert.deepEqual(record?.counts, { PERSON: 1, EMAIL: 1, NAME: 1 });
+  assert.deepEqual(record?.labels, { EMAIL: 1 });
+  assert.equal(record?.provider, "fake-ai");
   assert.deepEqual(record?.codes, ["PERSON_1", "NAME_1"]);
   // PERSON_1 is also plain text in the note: written bare in the answer, it stays as it is.
   assert.deepEqual(record?.bareCodes, ["NAME_1"]);
   assert.match(record!.promptHash!, /^[0-9a-f]{64}$/);
   assert.ok(!/Emma|emma@/.test(JSON.stringify(record)));
+  // The prompt is read on request, protected as it left.
+  const prompt = await vault.exits.prompt(exit);
+  assert.ok(prompt?.includes("[[PERSON_1]]") && prompt.includes("[EMAIL]"));
+  assert.ok(!/Emma|emma@/.test(prompt ?? ""));
 });
 
-test("failures are registered with their stage and reason, and nothing of the prompt", async (t) => {
+test("failures are registered with their stage and reason; the prompt only when it was ready", async (t) => {
   const failing = { fail: false };
   const { gate, vault, control } = await setup(t, {
     pieces: PEOPLE,
@@ -361,6 +368,10 @@ test("failures are registered with their stage and reason, and nothing of the pr
     ["error", "provider", "Service unavailable"],
   ]);
   assert.ok(records.every((r) => r.promptHash === undefined && r.codes === undefined));
+  // Refused by the AI service: the protected prompt stays, to see what was tried.
+  assert.match((await vault.exits.prompt(records[2]!.id)) ?? "", /Question: Did \[\[PERSON_1\]\] call\?/);
+  assert.equal(records[2]!.provider, "fake-ai");
+  assert.equal(await vault.exits.prompt(records[1]!.id), undefined);
 });
 
 test("an answer that arrives later is revealed against the record of its sending", async (t) => {

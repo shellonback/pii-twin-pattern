@@ -185,9 +185,10 @@ export function createGate(options: GateOptions): Gate {
   }
 
   /** Records a passage that stopped; a failing register is logged, never hidden. */
-  async function failed(stage: ExitStage, error: unknown): Promise<void> {
+  async function failed(stage: ExitStage, error: unknown, prompt?: string): Promise<void> {
     const reason = error instanceof Error ? error.message : String(error);
-    await exits.failed({ stage, reason }).catch((logError: unknown) =>
+    const entry = { stage, reason, ...(prompt === undefined ? {} : { prompt }), ...(provider.name ? { provider: provider.name } : {}) };
+    await exits.failed(entry).catch((logError: unknown) =>
       logger.error(`Exit register failed: ${logError instanceof Error ? logError.message : String(logError)}`));
   }
 
@@ -195,19 +196,22 @@ export function createGate(options: GateOptions): Gate {
   function receipt(prompt: string, issued: ReadonlySet<string>) {
     // A code counts once per value, like "2 people"; a label has no value, so each one counts.
     const counts: Record<string, number> = {};
+    const labels: Record<string, number> = {};
     const seen = new Set<string>();
     for (const match of prompt.matchAll(MASK_IN_TEXT)) {
       if (match[1] !== undefined && (seen.has(match[0]) || !issued.has(match[0].slice(2, -2)))) continue;
       seen.add(match[0]);
       const type = match[1] ?? match[2]!;
       counts[type] = (counts[type] ?? 0) + 1;
+      if (match[2] !== undefined) labels[type] = (labels[type] ?? 0) + 1;
     }
     // A code somebody typed in a question or a note was not put there by the protection: it is plain text,
     // never recorded and never revealed, or anyone could read the code table by asking for its codes.
     const sentCodes = [...new Set([...prompt.matchAll(CODE_IN_TEXT)].map((match) => match[1]!))].filter((code) => issued.has(code));
     // A bare code already written in the prompt is plain text (e.g. a user named PERSON_3), not a code.
     const literal = new Set(prompt.replace(CODE_IN_TEXT, " ").match(BARE_CODE) ?? []);
-    return { prompt, counts, codes: sentCodes, bareCodes: sentCodes.filter((code) => !literal.has(code)) };
+    const bareCodes = sentCodes.filter((code) => !literal.has(code));
+    return { prompt, counts, labels, codes: sentCodes, bareCodes, ...(provider.name ? { provider: provider.name } : {}) };
   }
 
   /** Puts back only the codes of the record; anything else stays as written. */
@@ -275,7 +279,7 @@ export function createGate(options: GateOptions): Gate {
       try {
         answer = await provider.complete(prompt);
       } catch (error) {
-        await failed("provider", error);
+        await failed("provider", error, prompt);
         throw error;
       }
       try {

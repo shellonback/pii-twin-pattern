@@ -164,12 +164,18 @@ test("encrypted values fail with the wrong key, changed bytes or another row", (
   assert.throws(() => decrypt(keys.encrypt, changed, "PERSON_1"));
 });
 
-test("the exit register keeps the prompt only as a fingerprint, newest first", withFile(async (path) => {
+test("the exit register keeps the prompt encrypted, newest first", withFile(async (path) => {
   const vault = openVault({ path, key, config });
-  const first = await vault.exits.sent({ prompt: "Call [[PERSON_1]]", counts: { PERSON: 1 }, codes: ["PERSON_1"], bareCodes: ["PERSON_1"] });
+  const first = await vault.exits.sent({
+    prompt: "Call [[PERSON_1]]", counts: { PERSON: 1 }, labels: {}, codes: ["PERSON_1"], bareCodes: ["PERSON_1"], provider: "mock",
+  });
   const second = await vault.exits.failed({ stage: "provider", reason: "Service unavailable" });
   const record = await vault.exits.get(first);
   assert.equal(record?.promptHash?.length, 64);
+  assert.equal(record?.provider, "mock");
+  assert.equal(await vault.exits.prompt(first), "Call [[PERSON_1]]");
+  assert.equal(await vault.exits.prompt(second), undefined);
+  assert.equal(await vault.exits.prompt("missing"), undefined);
   assert.deepEqual(record?.codes, ["PERSON_1"]);
   assert.deepEqual((await vault.exits.list()).map((r) => r.id), [second, first]);
   assert.deepEqual(await vault.exits.list({ limit: 1, offset: 1 }).then((r) => r.map((x) => x.id)), [first]);
@@ -213,7 +219,7 @@ test("old records of the exit register can be deleted", async () => {
   const old = await vault.exits.failed({ stage: "provider", reason: "down" });
   const limit = new Date(Date.now() + 1).toISOString();
   while (new Date().toISOString() <= limit) await new Promise((resolve) => setTimeout(resolve, 1));
-  const recent = await vault.exits.sent({ prompt: "Hello", counts: {}, codes: [], bareCodes: [] });
+  const recent = await vault.exits.sent({ prompt: "Hello", counts: {}, labels: {}, codes: [], bareCodes: [] });
   assert.equal(await vault.exits.prune(limit), 1);
   assert.equal(await vault.exits.get(old), undefined);
   assert.equal((await vault.exits.get(recent))?.status, "success");
@@ -301,3 +307,40 @@ test("rotating the key keeps retired codes apart", withFile(async (path) => {
   assert.equal((await after.codes.list()).length, 1);
   after.close();
 }));
+
+test("exit records older than the retention go by themselves", async () => {
+  const vault = openVault({ path: ":memory:", key, config, exitRetention: 20 });
+  const old = await vault.exits.failed({ stage: "provider", reason: "down", prompt: "Hello" });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const recent = await vault.exits.failed({ stage: "provider", reason: "down" });
+  assert.equal(await vault.exits.get(old), undefined);
+  assert.equal(await vault.exits.prompt(old), undefined);
+  assert.ok(await vault.exits.get(recent));
+  assert.throws(() => openVault({ path: ":memory:", key, config, exitRetention: 0 }), /Invalid exitRetention/);
+});
+
+test("a 0.1.0 exit register gets the new columns and keeps its records", withFile(async (path) => {
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE exits (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, status TEXT NOT NULL, prompt_hash TEXT, counts TEXT,
+    codes TEXT, bare_codes TEXT, stage TEXT, reason TEXT)`);
+  db.prepare("INSERT INTO exits (id, created_at, status, counts, codes, bare_codes) VALUES ('old', ?, 'success', '{}', '[]', '[]')").run(new Date().toISOString());
+  db.close();
+  const vault = openVault({ path, key, config });
+  assert.equal((await vault.exits.get("old"))?.status, "success");
+  assert.equal(await vault.exits.prompt("old"), undefined);
+  const id = await vault.exits.sent({ prompt: "Hi", counts: {}, labels: {}, codes: [], bareCodes: [] });
+  assert.equal(await vault.exits.prompt(id), "Hi");
+  vault.close();
+}));
+
+test("pairs are counted without reading them", async () => {
+  const vault = memory();
+  const pair = (id: string, config: string): Pair => ({
+    id, sourceHash: "h", text: seal("Hi"), spans: [], versions: { recognizer: "r1", config }, createdAt: new Date().toISOString(),
+  });
+  await vault.pairs.save(pair("a", "c1"));
+  await vault.pairs.save(pair("b", "c1"));
+  await vault.pairs.save(pair("c", "c0"));
+  assert.deepEqual(await vault.pairs.count({ recognizer: "r1", config: "c1" }), { total: 3, current: 2 });
+  assert.deepEqual(await memory().pairs.count({ recognizer: "r1", config: "c1" }), { total: 0, current: 0 });
+});

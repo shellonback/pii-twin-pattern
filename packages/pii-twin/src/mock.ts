@@ -13,6 +13,7 @@ export const MOCK_ANSWER = "Mock answer: prompt received.";
 export function createMockProvider(options: MockProviderOptions = {}): Provider {
   const { answer = MOCK_ANSWER } = options;
   return {
+    name: "mock",
     async complete(prompt) {
       return typeof answer === "function" ? answer(prompt) : answer;
     },

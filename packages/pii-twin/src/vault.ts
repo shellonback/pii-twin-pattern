@@ -12,7 +12,11 @@ export interface VaultOptions {
   /** 32 bytes from a server environment variable, never stored in the vault. */
   key: Uint8Array;
   config: PiiTwinConfig;
+  /** Milliseconds an exit record is kept, then deleted with its prompt; Infinity keeps them. 24 hours if left out. */
+  exitRetention?: number;
 }
+
+export const DEFAULT_EXIT_RETENTION = 24 * 60 * 60 * 1000;
 
 /** Codes, pairs and remembered names of the library, encrypted where they hold values. */
 export interface Vault {
@@ -55,16 +59,23 @@ function identityOf(keys: VaultKeys, config: PiiTwinConfig, type: EntityType, va
 const RETIRED = "retired:";
 
 /** Opens the vault, creating its tables the first time. */
-export function openVault({ path, key, config }: VaultOptions): Vault {
+export function openVault({ path, key, config, exitRetention = DEFAULT_EXIT_RETENTION }: VaultOptions): Vault {
+  if (!(exitRetention > 0)) throw new RangeError(`Invalid exitRetention: need milliseconds above 0, got ${exitRetention}`);
   const keys = deriveKeys(key);
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  addColumns(db, "exits", { prompt: "BLOB", labels: "TEXT", provider: "TEXT" });
   checkKey(db, keys);
   refreshIdentities(db, keys, config);
 
   const identity = (type: EntityType, value: string): string => identityOf(keys, config, type, value);
   const now = () => new Date().toISOString();
+  // Old records go at every new one, so the register never grows past its retention.
+  const expire = () => {
+    if (exitRetention !== Infinity) db.prepare("DELETE FROM exits WHERE created_at < ?").run(new Date(Date.now() - exitRetention).toISOString());
+  };
+  expire();
 
   const codes: CodeStore = {
     async codeFor(type, value, options = {}) {
@@ -139,6 +150,12 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
       const rows = db.prepare("SELECT * FROM pairs ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as PairRow[];
       return rows.map(toPair);
     },
+    async count(current) {
+      const row = db
+        .prepare("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE recognizer_version = ? AND config_version = ?) AS current FROM pairs")
+        .get(current.recognizer, current.config) as { total: number; current: number };
+      return { total: Number(row.total), current: Number(row.current) };
+    },
   };
 
   const cursor: CursorStore = {
@@ -181,23 +198,36 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
   };
 
   const exits: ExitLog = {
-    async sent({ prompt, counts, codes: sentCodes, bareCodes }) {
+    async sent({ prompt, counts, labels, codes: sentCodes, bareCodes, provider }) {
       const id = randomUUID();
-      db.prepare("INSERT INTO exits (id, created_at, status, prompt_hash, counts, codes, bare_codes) VALUES (?, ?, 'success', ?, ?, ?, ?)").run(
-        id, now(), fingerprint(keys.fingerprint, "prompt", prompt), JSON.stringify(counts), JSON.stringify(sentCodes), JSON.stringify(bareCodes));
+      db.prepare(
+        `INSERT INTO exits (id, created_at, status, prompt_hash, prompt, counts, labels, codes, bare_codes, provider)
+         VALUES (?, ?, 'success', ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id, now(), fingerprint(keys.fingerprint, "prompt", prompt), encrypt(keys.encrypt, prompt, `exit:${id}`), JSON.stringify(counts),
+        JSON.stringify(labels), JSON.stringify(sentCodes), JSON.stringify(bareCodes), provider ?? null);
+      expire();
       return id;
     },
-    async failed({ stage, reason }) {
+    async failed({ stage, reason, prompt, provider }) {
       const id = randomUUID();
-      db.prepare("INSERT INTO exits (id, created_at, status, stage, reason) VALUES (?, ?, 'error', ?, ?)").run(id, now(), stage, reason);
+      db.prepare("INSERT INTO exits (id, created_at, status, stage, reason, prompt, provider) VALUES (?, ?, 'error', ?, ?, ?, ?)").run(
+        id, now(), stage, reason, prompt === undefined ? null : encrypt(keys.encrypt, prompt, `exit:${id}`), provider ?? null);
+      expire();
       return id;
+    },
+    async prompt(id) {
+      const row = db.prepare("SELECT prompt FROM exits WHERE id = ?").get(id) as { prompt: Uint8Array | null } | undefined;
+      return row?.prompt ? seal(decrypt(keys.encrypt, row.prompt, `exit:${id}`)) : undefined;
     },
     async get(id) {
-      const row = db.prepare("SELECT * FROM exits WHERE id = ?").get(id) as ExitRow | undefined;
+      const row = db.prepare(`SELECT ${EXIT_COLUMNS} FROM exits WHERE id = ?`).get(id) as ExitRow | undefined;
       return row ? toExit(row) : undefined;
     },
     async list({ limit = 50, offset = 0 } = {}) {
-      const rows = db.prepare("SELECT * FROM exits ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as ExitRow[];
+      const rows = db
+        .prepare(`SELECT ${EXIT_COLUMNS} FROM exits ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+        .all(limit, offset) as ExitRow[];
       return rows.map(toExit);
     },
     async prune(before) {
@@ -277,13 +307,18 @@ type PairRow = {
   created_at: string;
 };
 
+// The prompt is read only on request: listing the register never decrypts it.
+const EXIT_COLUMNS = "id, created_at, status, prompt_hash, counts, labels, codes, bare_codes, provider, stage, reason";
+
 type ExitRow = {
   id: string;
   created_at: string;
   status: "success" | "error";
   prompt_hash: string | null;
   counts: string | null;
+  labels: string | null;
   codes: string | null;
+  provider: string | null;
   bare_codes: string | null;
   stage: ExitStage | null;
   reason: string | null;
@@ -293,6 +328,8 @@ function toExit(row: ExitRow): ExitRecord {
   const record: ExitRecord = { id: row.id, createdAt: row.created_at, status: row.status };
   if (row.prompt_hash !== null) record.promptHash = row.prompt_hash;
   if (row.counts !== null) record.counts = JSON.parse(row.counts) as Record<string, number>;
+  if (row.labels !== null) record.labels = JSON.parse(row.labels) as Record<string, number>;
+  if (row.provider !== null) record.provider = row.provider;
   if (row.codes !== null) record.codes = JSON.parse(row.codes) as string[];
   if (row.bare_codes !== null) record.bareCodes = JSON.parse(row.bare_codes) as string[];
   if (row.stage !== null) record.stage = row.stage;
@@ -356,6 +393,14 @@ function checkKey(db: DatabaseSync, keys: VaultKeys): void {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'key_check'").get() as { value: string } | undefined;
   if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('key_check', ?)").run(check);
   else if (row.value !== check) throw new Error("The vault key does not match this vault");
+}
+
+/** Adds the columns a newer version needs to a table made by an older one: nothing is dropped or rewritten. */
+function addColumns(db: DatabaseSync, table: string, columns: Record<string, string>): void {
+  const present = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((column) => column.name));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
 }
 
 /** Runs the work in one write transaction: other processes wait instead of reading half a change. */
