@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { CANONICAL_RULES, standardCanonical } from "./canonical.ts";
 import type { EntityType, Finding, Treatment } from "./types.ts";
 
 /** Confidence needed to cover a finding, and to give it a code and remember it. */
@@ -20,6 +21,16 @@ export interface PiiTwinConfig {
   singleWordTypes: Readonly<Record<EntityType, EntityType>>;
   /** Fewest words a name needs to be remembered: one word alone is too often a common word. */
   rememberMinWords: number;
+  /** Calling code of phone numbers written without one, e.g. "+1". */
+  phonePrefix: string;
+  /** The project's own form of values, with the version that tells the vault when it changes. */
+  canonical?: ProjectCanonical;
+}
+
+/** One form for every way of writing a value; `standard` gives the library's form, to extend it. */
+export interface ProjectCanonical {
+  version: string;
+  form(type: EntityType, value: string, standard: (type: EntityType, value: string) => string): string;
 }
 
 /** Options of the adopting project: anything left out takes the default. */
@@ -32,6 +43,9 @@ export interface PiiTwinOptions {
   /** Replaces the default map. */
   singleWordTypes?: Readonly<Record<EntityType, EntityType>>;
   rememberMinWords?: number;
+  /** "+" and 2 to 4 digits; "+1" if left out. */
+  phonePrefix?: string;
+  canonical?: ProjectCanonical;
 }
 
 const TREATMENTS: readonly Treatment[] = ["code", "label", "keep"];
@@ -43,6 +57,7 @@ export const DEFAULT_CONFIG: PiiTwinConfig = {
   // Common international forms; dots are optional, so "S.r.l." also matches "Srl".
   singleWordTypes: { PERSON: "NAME" },
   rememberMinWords: 2,
+  phonePrefix: "+1",
   legalForms: ["Ltd", "Limited", "LLC", "LLP", "Inc", "Corp", "PLC", "GmbH", "AG", "SA", "SAS", "SARL", "BV", "NV", "S.r.l.", "S.p.A."],
 };
 
@@ -57,6 +72,9 @@ export function defineConfig(options: PiiTwinOptions = {}): PiiTwinConfig {
   if (!(Number.isInteger(rememberMinWords) && rememberMinWords >= 1)) {
     throw new RangeError(`Invalid rememberMinWords: need an integer >= 1, got ${rememberMinWords}`);
   }
+  const phonePrefix = options.phonePrefix ?? DEFAULT_CONFIG.phonePrefix;
+  if (!/^\+[1-9]\d{0,3}$/.test(phonePrefix)) throw new RangeError(`Invalid phonePrefix: need "+" and a calling code, got ${phonePrefix}`);
+  if (options.canonical && !options.canonical.version.trim()) throw new RangeError("A project canonical form needs a version");
   for (const [type, treatment] of Object.entries(options.types ?? {})) {
     if (!TREATMENTS.includes(treatment)) throw new RangeError(`Invalid treatment for ${type}: ${String(treatment)}`);
   }
@@ -67,7 +85,26 @@ export function defineConfig(options: PiiTwinOptions = {}): PiiTwinConfig {
     legalForms: options.legalForms ?? DEFAULT_CONFIG.legalForms,
     singleWordTypes: options.singleWordTypes ?? DEFAULT_CONFIG.singleWordTypes,
     rememberMinWords,
+    phonePrefix,
+    ...(options.canonical ? { canonical: options.canonical } : {}),
   };
+}
+
+/** The form of a value the vault fingerprints: the project's one when set, else the standard. */
+export function canonicalOf(config: PiiTwinConfig, type: EntityType, value: string): string {
+  const standard = (t: EntityType, v: string) => standardCanonical(t, v, config);
+  return config.canonical ? config.canonical.form(type, value, standard) : standard(type, value);
+}
+
+/** Everything that shapes a fingerprint: when it changes, the vault computes them again. */
+export function identityVersion(config: PiiTwinConfig): string {
+  const canonical = JSON.stringify({
+    rules: CANONICAL_RULES,
+    project: config.canonical?.version ?? null,
+    phonePrefix: config.phonePrefix,
+    legalForms: [...config.legalForms].sort(),
+  });
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
 }
 
 /** What to do with a finding: the score decides covering, the agreement of all models decides the code. */
@@ -83,7 +120,6 @@ export function treatmentOf(
   return "label";
 }
 
-/** Fingerprint of the settings that shape a pair: when it changes, pairs are regenerated. */
 /** Release line of the library ("0.2"): a new major or minor rebuilds every pair, a patch does not. */
 export function releaseLine(version: string): string {
   const match = /^(\d+)\.(\d+)\.\d+/.exec(version);
@@ -96,6 +132,7 @@ const PROTECTION_LOGIC = releaseLine(
   (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
 );
 
+/** Fingerprint of the settings that shape a pair: when it changes, pairs are regenerated. */
 export function configVersion(config: PiiTwinConfig): string {
   const canonical = JSON.stringify({
     logic: PROTECTION_LOGIC,
@@ -105,6 +142,7 @@ export function configVersion(config: PiiTwinConfig): string {
     legalForms: [...config.legalForms].sort(),
     singleWordTypes: Object.entries(config.singleWordTypes).sort(([a], [b]) => (a < b ? -1 : 1)),
     rememberMinWords: config.rememberMinWords,
+    identity: identityVersion(config),
   });
   return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
 }

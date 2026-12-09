@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { PiiTwinConfig } from "./config.ts";
+import { canonicalOf, identityVersion, type PiiTwinConfig } from "./config.ts";
 import type { CodeStore, CursorStore, ExitLog, ExitRecord, ExitStage, FailedNotes, PairStore, RememberedNames } from "./contracts.ts";
 import { decrypt, deriveKeys, encrypt, fingerprint, type VaultKeys } from "./crypto.ts";
-import { fold, stripLegalForm } from "./dictionary.ts";
 import { seal } from "./protected.ts";
-import { EntityTypes, type EntityType, type KnownName, type MaskedSpan, type Pair, type PairVersions } from "./types.ts";
+import { type EntityType, type KnownName, type MaskedSpan, type Pair, type PairVersions } from "./types.ts";
 
 export interface VaultOptions {
   /** SQLite file, outside the repo; ":memory:" for tests. */
@@ -47,11 +46,13 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS failed_notes (id TEXT PRIMARY KEY, reason TEXT NOT NULL, failed_at TEXT NOT NULL);
 `;
 
-// Same rules as the dictionary: "BLUEFIN LOGISTICS" and "Bluefin Logistics Ltd" are one value.
+// "BLUEFIN LOGISTICS" and "Bluefin Logistics Ltd", or "+1 555 0100" and "555-0100", are one value.
 function identityOf(keys: VaultKeys, config: PiiTwinConfig, type: EntityType, value: string): string {
-  const name = type === EntityTypes.COMPANY ? stripLegalForm(value, config.legalForms) : value;
-  return fingerprint(keys.fingerprint, type, fold(name).trim().replace(/\s+/gu, " "));
+  return fingerprint(keys.fingerprint, type, canonicalOf(config, type, value));
 }
+
+// A code merged into an older one: no fingerprint matches it, but its value still reveals old texts.
+const RETIRED = "retired:";
 
 /** Opens the vault, creating its tables the first time. */
 export function openVault({ path, key, config }: VaultOptions): Vault {
@@ -60,6 +61,7 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
   checkKey(db, keys);
+  refreshIdentities(db, keys, config);
 
   const identity = (type: EntityType, value: string): string => identityOf(keys, config, type, value);
   const now = () => new Date().toISOString();
@@ -97,6 +99,7 @@ export function openVault({ path, key, config }: VaultOptions): Vault {
         .prepare(
           `SELECT c.code, c.type, c.value, c.created_at, r.fingerprint IS NOT NULL AS remembered
            FROM codes c LEFT JOIN remembered r ON r.fingerprint = c.fingerprint
+           WHERE c.fingerprint NOT LIKE '${RETIRED}%'
            ORDER BY c.created_at DESC, c.rowid DESC LIMIT ? OFFSET ?`,
         )
         .all(limit, offset) as { code: string; type: string; value: Uint8Array; created_at: string; remembered: number }[];
@@ -237,12 +240,14 @@ export function rotateVaultKey({ path, key, newKey, config }: RotateKeyOptions):
     db.exec("PRAGMA busy_timeout = 5000;");
     const check = db.prepare("SELECT value FROM meta WHERE key = 'key_check'").get() as { value: string } | undefined;
     if (check?.value !== fingerprint(old.fingerprint, "key-check")) throw new Error("The vault key does not match this vault");
+    // Fingerprints of an older form could meet under the new key: they are brought up to date first.
+    refreshIdentities(db, old, config);
     return transaction(db, () => {
-      const codes = db.prepare("SELECT code, type, value FROM codes").all() as { code: string; type: string; value: Uint8Array }[];
+      const codes = db.prepare("SELECT code, type, value, fingerprint FROM codes").all() as { code: string; type: string; value: Uint8Array; fingerprint: string }[];
       for (const row of codes) {
         const value = decrypt(old.encrypt, row.value, row.code);
-        db.prepare("UPDATE codes SET fingerprint = ?, value = ? WHERE code = ?").run(
-          identityOf(next, config, row.type, value), encrypt(next.encrypt, value, row.code), row.code);
+        const id = row.fingerprint.startsWith(RETIRED) ? row.fingerprint : identityOf(next, config, row.type, value);
+        db.prepare("UPDATE codes SET fingerprint = ?, value = ? WHERE code = ?").run(id, encrypt(next.encrypt, value, row.code), row.code);
       }
       const names = db.prepare("SELECT fingerprint, type, value, created_at FROM remembered ORDER BY rowid").all() as (RememberedRow & { created_at: string })[];
       db.exec("DELETE FROM remembered");
@@ -310,6 +315,39 @@ function toPair(row: PairRow): Pair {
     versions: { recognizer: row.recognizer_version, config: row.config_version },
     createdAt: row.created_at,
   };
+}
+
+/**
+ * Computes every fingerprint again when the form of values changed (a new release, phonePrefix, legal forms):
+ * the same value written two ways keeps the oldest code, the other is retired.
+ */
+function refreshIdentities(db: DatabaseSync, keys: VaultKeys, config: PiiTwinConfig): void {
+  const version = identityVersion(config);
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'identity_version'").get() as { value: string } | undefined;
+  if (row?.value === version) return;
+  transaction(db, () => {
+    // Retired by an earlier change: the pairs that showed them have been made again since.
+    db.prepare(`DELETE FROM codes WHERE fingerprint LIKE '${RETIRED}%'`).run();
+    const codes = db.prepare("SELECT code, type, value FROM codes ORDER BY created_at, rowid").all() as { code: string; type: string; value: Uint8Array }[];
+    db.prepare(`UPDATE codes SET fingerprint = '${RETIRED}' || code`).run();
+    const kept = new Set<string>();
+    for (const code of codes) {
+      const id = identityOf(keys, config, code.type, decrypt(keys.encrypt, code.value, code.code));
+      if (kept.has(id)) continue;
+      kept.add(id);
+      db.prepare("UPDATE codes SET fingerprint = ? WHERE code = ?").run(id, code.code);
+    }
+    // The fingerprint of a remembered name is part of its encryption: it is written again.
+    const names = db.prepare("SELECT fingerprint, type, value, created_at FROM remembered ORDER BY rowid").all() as (RememberedRow & { created_at: string })[];
+    db.exec("DELETE FROM remembered");
+    for (const name of names) {
+      const value = decrypt(keys.encrypt, name.value, name.fingerprint);
+      const id = identityOf(keys, config, name.type, value);
+      db.prepare("INSERT OR IGNORE INTO remembered (fingerprint, type, value, created_at) VALUES (?, ?, ?, ?)").run(
+        id, name.type, encrypt(keys.encrypt, value, id), name.created_at);
+    }
+    db.prepare("INSERT INTO meta (key, value) VALUES ('identity_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(version);
+  });
 }
 
 // With another key every fingerprint would differ and the same names would get new codes.

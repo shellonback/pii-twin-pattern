@@ -9,6 +9,7 @@ import { decrypt, deriveKeys, encrypt, VaultIntegrityError } from "../src/crypto
 import { seal } from "../src/protected.ts";
 import type { Pair } from "../src/types.ts";
 import { openVault, rotateVaultKey } from "../src/vault.ts";
+import { DatabaseSync } from "node:sqlite";
 
 const config = defineConfig();
 const key = randomBytes(32);
@@ -246,4 +247,57 @@ test("a vault moves to a new key: codes and values stay, pairs are made again", 
   assert.equal(await second.cursor.get(), undefined);
   assert.notEqual((await second.pairs.get("n1"))?.sourceHash, second.hashSource("Call Emma Clarke"));
   second.close();
+}));
+
+test("the same value written two ways gets one code", async () => {
+  const { codes } = openVault({ path: ":memory:", key, config: defineConfig({ phonePrefix: "+39" }) });
+  const code = await codes.codeFor("PHONE", "+39 347 123 4567");
+  assert.equal(await codes.codeFor("PHONE", "347 123 4567"), code);
+  assert.equal(await codes.codeFor("URL", "https://www.bluefin.example/"), await codes.codeFor("URL", "bluefin.example"));
+  assert.equal(await codes.codeFor("PERSON", " Emma Clarke"), await codes.codeFor("PERSON", "# Emma Clarke"));
+});
+
+test("when the form changes, the vault merges what became one value and keeps the oldest code", withFile(async (path) => {
+  const before = openVault({ path, key, config });
+  const first = await before.codes.codeFor("PHONE", "+39 347 123 4567");
+  const second = await before.codes.codeFor("PHONE", "347 123 4567");
+  assert.notEqual(first, second);
+  await before.remembered.add({ type: "PHONE", value: "+39 347 123 4567" });
+  await before.remembered.add({ type: "PHONE", value: "347 123 4567" });
+  before.close();
+
+  const after = openVault({ path, key, config: defineConfig({ phonePrefix: "+39" }) });
+  assert.equal(await after.codes.codeFor("PHONE", "347 123 4567"), first);
+  // The retired code still reveals texts made before, but is no longer listed.
+  assert.equal(await after.codes.valueOf(second), "347 123 4567");
+  assert.deepEqual((await after.codes.list()).map((c) => c.code), [first]);
+  assert.equal((await after.remembered.list()).length, 1);
+  after.close();
+}));
+
+test("a vault written with old fingerprints finds its codes again", withFile(async (path) => {
+  const vault = openVault({ path, key, config });
+  const code = await vault.codes.codeFor("PERSON", "Emma Clarke");
+  vault.close();
+  // A 0.1.0 vault: fingerprints of another form and no identity version.
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE codes SET fingerprint = 'old-form'; DELETE FROM meta WHERE key = 'identity_version'");
+  db.close();
+  const reopened = openVault({ path, key, config });
+  assert.equal(await reopened.codes.codeFor("PERSON", "emma clarke"), code);
+  reopened.close();
+}));
+
+test("rotating the key keeps retired codes apart", withFile(async (path) => {
+  const before = openVault({ path, key, config });
+  await before.codes.codeFor("PHONE", "+39 347 123 4567");
+  const second = await before.codes.codeFor("PHONE", "347 123 4567");
+  before.close();
+  const italian = defineConfig({ phonePrefix: "+39" });
+  const newKey = randomBytes(32);
+  rotateVaultKey({ path, key, newKey, config: italian });
+  const after = openVault({ path, key: newKey, config: italian });
+  assert.equal(await after.codes.valueOf(second), "347 123 4567");
+  assert.equal((await after.codes.list()).length, 1);
+  after.close();
 }));
