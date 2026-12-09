@@ -38,6 +38,8 @@ export interface Analysis {
   version: string;
   /** Sources used, with the types each can give: a model that knows a type but missed it disagrees. */
   recognizers: Readonly<Record<string, readonly EntityType[]>>;
+  /** Sources that are rules: a value they find is certain. The others are models, which estimate. */
+  rules?: readonly string[];
   findings: Finding[];
 }
 

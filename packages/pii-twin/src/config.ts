@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { EntityType, Finding, Treatment } from "./types.ts";
 
 /** Confidence needed to cover a finding, and to give it a code and remember it. */
@@ -83,8 +84,21 @@ export function treatmentOf(
 }
 
 /** Fingerprint of the settings that shape a pair: when it changes, pairs are regenerated. */
+/** Release line of the library ("0.2"): a new major or minor rebuilds every pair, a patch does not. */
+export function releaseLine(version: string): string {
+  const match = /^(\d+)\.(\d+)\.\d+/.exec(version);
+  if (!match) throw new Error(`Not a release version: ${version}`);
+  return `${match[1]}.${match[2]}`;
+}
+
+// The same path from src/ and from dist/.
+const PROTECTION_LOGIC = releaseLine(
+  (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
+);
+
 export function configVersion(config: PiiTwinConfig): string {
   const canonical = JSON.stringify({
+    logic: PROTECTION_LOGIC,
     thresholds: [config.thresholds.cover, config.thresholds.remember],
     types: Object.entries(config.types).sort(([a], [b]) => (a < b ? -1 : 1)),
     allowList: [...config.allowList].sort(),

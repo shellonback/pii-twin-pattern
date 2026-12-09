@@ -22,12 +22,12 @@ const at = (text: string, piece: string, type: string, score: number, source = M
 };
 
 /** A recognizer that gives fixed findings and records the modes it was asked for. */
-function fakeRecognizer(findings: Finding[], recognizers: Record<string, string[]> = DECLARED) {
+function fakeRecognizer(findings: Finding[], recognizers: Record<string, string[]> = DECLARED, rules: string[] = []) {
   const modes: AnalyzeMode[] = [];
   const recognizer: Recognizer = {
     async analyze(_text, { mode = "full" } = {}) {
       modes.push(mode);
-      return { version: "rec-v1", recognizers, findings };
+      return { version: "rec-v1", recognizers, rules, findings };
     },
     async version() {
       return "rec-v1";
@@ -36,10 +36,10 @@ function fakeRecognizer(findings: Finding[], recognizers: Record<string, string[
   return { recognizer, modes };
 }
 
-function setup(findings: Finding[], options: { names?: KnownName[]; config?: PiiTwinOptions; recognizers?: Record<string, string[]> } = {}) {
+function setup(findings: Finding[], options: { names?: KnownName[]; config?: PiiTwinOptions; recognizers?: Record<string, string[]>; rules?: string[] } = {}) {
   const config = defineConfig(options.config);
   const vault = openVault({ path: ":memory:", key: randomBytes(32), config });
-  const fake = fakeRecognizer(findings, options.recognizers);
+  const fake = fakeRecognizer(findings, options.recognizers, options.rules);
   const protector = createProtector({ config, dictionary: buildDictionary(options.names ?? [], config), recognizer: fake.recognizer, codes: vault.codes });
   return { protector, vault, modes: fake.modes };
 }
@@ -251,4 +251,39 @@ test("a kept type around a name never leaves the name in clear", async () => {
     { config: { types: { LOCATION: "keep" } } },
   );
   assert.equal((await protector.protect(text)).text, "Meet in [PERSON]");
+});
+
+test("a rule that finds a value is certain: a second rule of the same type that missed it does not lower the agreement", async () => {
+  const text = "Write to emma@example.com";
+  const other = "recognizer:SecondEmailRecognizer";
+  const recognizers = { [EMAIL]: ["EMAIL"], [other]: ["EMAIL"] };
+  const findings = [at(text, "emma@example.com", "EMAIL", 1, EMAIL)];
+  const config = { types: { EMAIL: "code" as const } };
+  assert.equal((await setup(findings, { config, recognizers, rules: [EMAIL, other] }).protector.protect(text)).text, "Write to [[EMAIL_1]]");
+  // Without the rules declared, every source estimates: the one that missed it brings the agreement to 0.
+  assert.equal((await setup(findings, { config, recognizers }).protector.protect(text)).text, "Write to [EMAIL]");
+});
+
+test("a rule that finds a name codes it even when the model missed it", async () => {
+  const text = "Ask Dr. Fischer";
+  const titled = "recognizer:TitledNameRecognizer";
+  const { protector } = setup([at(text, "Fischer", "PERSON", 0.9, titled)], {
+    recognizers: { ...DECLARED, [titled]: ["PERSON"] }, rules: [titled], config: { singleWordTypes: {} },
+  });
+  assert.equal((await protector.protect(text)).text, "Ask Dr. [[PERSON_1]]");
+});
+
+test("models still need to agree when no rule found the value", async () => {
+  const text = "Call Emma Clarke";
+  const { protector } = setup([at(text, "Emma Clarke", "PERSON", 0.95)], {
+    recognizers: { [MODEL]: ["PERSON"], [SECOND]: ["PERSON"], [EMAIL]: ["EMAIL"] }, rules: [EMAIL],
+  });
+  assert.equal((await protector.protect(text)).text, "Call [PERSON]");
+});
+
+test("a name inside an email does not split it: the type that covers it all wins", async () => {
+  const text = "Write to giulia@bianchi-test.example";
+  const findings = [at(text, "giulia@bianchi-test.example", "EMAIL", 1, EMAIL), at(text, "bianchi", "COMPANY", 1, "dictionary")];
+  const { protector } = setup(findings, { config: { types: { EMAIL: "code" } }, rules: [EMAIL] });
+  assert.equal((await protector.protect(text)).text, "Write to [[EMAIL_1]]");
 });

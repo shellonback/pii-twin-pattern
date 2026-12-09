@@ -11,7 +11,7 @@ export interface MergedFinding {
   type: EntityType;
   /** Highest confidence among the findings: decides covering. */
   score: number;
-  /** Lowest confidence among all models that know the type: decides the code, with a finding of the type on the whole stretch. */
+  /** Best rule that found the type, else lowest confidence among the models that know it: decides the code. */
   agreement: number;
   treatment: Treatment;
   /** Value to code: the registry one when the dictionary matched the whole stretch. */
@@ -49,7 +49,7 @@ export function createProtector({ config, dictionary, recognizer, codes }: Prote
   return {
     async protect(text, { mode = "full", timeout } = {}) {
       const analysis = await recognizer.analyze(text, timeout === undefined ? { mode } : { mode, timeout });
-      const merged = mergeFindings(text, [...dictionary.find(text), ...analysis.findings], analysis.recognizers, config);
+      const merged = mergeFindings(text, [...dictionary.find(text), ...analysis.findings], analysis.recognizers, config, analysis.rules);
       const spans: MaskedSpan[] = [];
       const remember = new Map<string, KnownName>();
       let output = "";
@@ -80,6 +80,7 @@ export function mergeFindings(
   findings: readonly Finding[],
   recognizers: Analysis["recognizers"],
   config: PiiTwinConfig,
+  rules: readonly string[] = [],
 ): MergedFinding[] {
   const allowed = new Set(config.allowList.map((word) => fold(word.trim())));
   const covering = findings.filter((f) => f.score >= config.thresholds.cover).sort((a, b) => a.start - b.start || b.end - a.end);
@@ -91,7 +92,8 @@ export function mergeFindings(
     else groups.push([finding]);
     groupEnd = Math.max(groupEnd, finding.end);
   }
-  const merged = groups.map((group) => mergeGroup(text, group, recognizers, config, allowed));
+  const certain = new Set(rules);
+  const merged = groups.map((group) => mergeGroup(text, group, recognizers, config, allowed, certain));
   // The same value in the same text gets the same code everywhere, also where the model was less sure.
   const coded = new Set(merged.filter((m) => m.treatment === "code").map((m) => `${m.type}\u0000${fold(m.value)}`));
   for (const item of merged) {
@@ -106,12 +108,13 @@ function mergeGroup(
   recognizers: Analysis["recognizers"],
   config: PiiTwinConfig,
   allowed: Set<string>,
+  rules: Set<string>,
 ): MergedFinding {
   const start = Math.min(...group.map((f) => f.start));
   const end = Math.max(...group.map((f) => f.end));
   const shown = text.slice(start, end);
   const score = Math.max(...group.map((f) => f.score));
-  const type = pickType(group, config);
+  const type = pickType(group, config, start, end);
   const base = { start, end, type, score };
   // Every finding here passed the cover threshold: "ignore" cannot come back, label is the safe fallback.
   const treat = (agreement: number): Treatment => {
@@ -128,7 +131,7 @@ function mergeGroup(
     return { ...base, agreement: 1, treatment: treat(1), value: known.value ?? shown, fromRegistry: true };
   }
 
-  const agreement = agreementOf(group, type, recognizers);
+  const agreement = agreementOf(group, type, recognizers, rules);
   // The findings of this type do not cover the whole stretch: a code would keep, and remember, a value no one saw.
   // It gets a label, of the type that does cover it all when there is one ("[EMAIL]" for an email with a company inside).
   const whole = (f: Finding) => f.start === start && f.end === end;
@@ -160,21 +163,28 @@ function wordCount(text: string): number {
   return text.trim().split(/\s+/u).filter(Boolean).length;
 }
 
-/** The most protective type in the group; then the full one over its one-word form; then the dictionary's; then the most confident. */
-function pickType(group: Finding[], config: PiiTwinConfig): EntityType {
+/** The type that covers the whole stretch; then the most protective; then the full one over its one-word form; then the dictionary's; then the most confident. */
+function pickType(group: Finding[], config: PiiTwinConfig, start: number, end: number): EntityType {
+  // A name inside an email, a site or an address does not split it.
+  const whole = (type: EntityType) =>
+    config.types[type] !== "keep" && coversAll(group.filter((f) => f.type === type), start, end) ? 1 : 0;
   const rank = (type: EntityType) => PROTECTION[config.types[type] ?? "label"];
   const reduced = new Set(Object.values(config.singleWordTypes));
   const full = (type: EntityType) => (reduced.has(type) ? 0 : 1);
   const best = (type: EntityType) => Math.max(...group.filter((f) => f.type === type).map((f) => f.score));
   const fromDictionary = (type: EntityType) => (group.some((f) => f.type === type && f.source === "dictionary") ? 1 : 0);
   const types = [...new Set(group.map((f) => f.type))];
-  types.sort((a, b) => rank(b) - rank(a) || full(b) - full(a) || fromDictionary(b) - fromDictionary(a) || best(b) - best(a));
+  types.sort((a, b) => whole(b) - whole(a) || rank(b) - rank(a) || full(b) - full(a) || fromDictionary(b) - fromDictionary(a) || best(b) - best(a));
   return types[0]!;
 }
 
-/** Lowest confidence among the sources that declare the type; one that missed it counts 0. */
-function agreementOf(group: Finding[], type: EntityType, recognizers: Analysis["recognizers"]): number {
-  const sources = Object.entries(recognizers).filter(([, types]) => types.includes(type)).map(([source]) => source);
+/** A rule that found the type is certain; otherwise the lowest confidence among the models that declare it, one that missed counting 0. */
+function agreementOf(group: Finding[], type: EntityType, recognizers: Analysis["recognizers"], rules: Set<string>): number {
+  const ruled = group.filter((f) => f.type === type && rules.has(f.source)).map((f) => f.score);
+  if (ruled.length > 0) return Math.max(...ruled);
+  const sources = Object.entries(recognizers)
+    .filter(([source, types]) => types.includes(type) && !rules.has(source))
+    .map(([source]) => source);
   if (sources.length === 0) return 0;
   return Math.min(
     ...sources.map((source) => Math.max(0, ...group.filter((f) => f.source === source && f.type === type).map((f) => f.score))),

@@ -41,6 +41,7 @@ def test_full_analysis_returns_findings_in_the_library_shape(parts):
     assert response.json() == {
         "version": "abc123def456",
         "recognizers": {"recognizer:EmailRecognizer": ["EMAIL"], "recognizer:example/ner": ["PERSON"]},
+        "rules": ["recognizer:EmailRecognizer"],
         "findings": [
             {"start": 5, "end": 16, "type": "PERSON", "score": 0.9, "source": "recognizer:example/ner"},
             {"start": 20, "end": 36, "type": "EMAIL", "score": 0.9, "source": "recognizer:EmailRecognizer"},

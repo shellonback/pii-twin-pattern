@@ -6,7 +6,7 @@ import queue
 from typing import Any
 
 from .config import ModelSpec
-from .findings import Finding
+from .findings import Finding, trim_edges
 
 log = logging.getLogger("pii_twin_recognizer")
 
@@ -89,10 +89,12 @@ class NerModel:
         findings = []
         for entity in entities:
             kind = self.spec.labels.get(entity["entity_group"])
-            if kind is not None:
-                findings.append(
-                    Finding(int(entity["start"]), int(entity["end"]), kind, float(entity["score"]), f"recognizer:{self.spec.name}")
-                )
+            if kind is None:
+                continue
+            # Byte-level tokenizers put the space before a word in its first piece: offsets start at the word.
+            start, end = trim_edges(text, int(entity["start"]), int(entity["end"]))
+            if start < end:
+                findings.append(Finding(start, end, kind, float(entity["score"]), f"recognizer:{self.spec.name}"))
         return findings
 
 

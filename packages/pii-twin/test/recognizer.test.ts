@@ -61,6 +61,7 @@ test("sends the text and mode, and returns the version with the findings", async
   assert.deepEqual(analysis, {
     version: "abc123def456",
     recognizers: { "recognizer:example/ner": ["PERSON"] },
+    rules: [],
     findings: [{ start: 5, end: 16, type: "PERSON", score: 0.97, source: "recognizer:example/ner" }],
   });
 });
@@ -193,4 +194,16 @@ test("a timeout for one call replaces the one of the mode", async (t) => {
   const recognizer = createHttpRecognizer({ url: service.url });
   await failsWith(recognizer.analyze("Hi", { mode: "full", timeout: 50 }), "timeout");
   await assert.rejects(recognizer.analyze("Hi", { timeout: 0 }), RangeError);
+});
+
+test("rules come back as the sources that are certain", async (t) => {
+  const findings = [finding(5, 16), finding(20, 36, "EMAIL", "recognizer:EmailRecognizer")];
+  const service = await fakeService(t, (_body, _request, response) => json(response, { ...answer(findings), rules: ["recognizer:EmailRecognizer"] }));
+  const analysis = await createHttpRecognizer({ url: service.url }).analyze("Call Emma Clarke at emma@example.com");
+  assert.deepEqual(analysis.rules, ["recognizer:EmailRecognizer"]);
+});
+
+test("a rule that is not a declared source is refused", async (t) => {
+  const service = await fakeService(t, (_body, _request, response) => json(response, { ...answer([finding(5, 16)]), rules: ["recognizer:Unknown"] }));
+  await failsWith(createHttpRecognizer({ url: service.url }).analyze("Call Emma Clarke"), "invalid-response");
 });
