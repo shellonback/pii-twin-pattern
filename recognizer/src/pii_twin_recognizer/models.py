@@ -3,9 +3,10 @@
 import copy
 import logging
 import queue
+from dataclasses import replace
 from typing import Any
 
-from .config import ModelSpec
+from .config import JoinSpec, ModelSpec
 from .findings import Finding, trim_edges
 
 log = logging.getLogger("pii_twin_recognizer")
@@ -76,7 +77,11 @@ class NerModel:
 
     def declared(self) -> dict[str, list[str]]:
         """Types this model can give, by source."""
-        return {f"recognizer:{self.spec.name}": sorted(set(self.spec.labels.values()))}
+        types = set(self.spec.labels.values())
+        join = self.spec.join
+        if join is not None:
+            types = types - set(join.parts) | {join.type}
+        return {f"recognizer:{self.spec.name}": sorted(types)}
 
     def find(self, text: str) -> list[Finding]:
         if not text.strip():
@@ -95,7 +100,41 @@ class NerModel:
             start, end = trim_edges(text, int(entity["start"]), int(entity["end"]))
             if start < end:
                 findings.append(Finding(start, end, kind, float(entity["score"]), f"recognizer:{self.spec.name}"))
-        return findings
+        return findings if self.spec.join is None else join_parts(text, findings, self.spec.join)
+
+
+def join_parts(text: str, findings: list[Finding], join: JoinSpec) -> list[Finding]:
+    """Joins name pieces next to each other into one value; "Emma Clarke Liam Fischer" stays two people."""
+    parts = set(join.parts)
+    joined: list[Finding] = []
+    group: list[Finding] = []
+
+    def close() -> None:
+        if group:
+            score = sum(piece.score for piece in group) / len(group)
+            joined.append(Finding(group[0].start, group[-1].end, join.type, score, group[0].source))
+            group.clear()
+
+    for finding in sorted(findings, key=lambda f: (f.start, f.end)):
+        if finding.type not in parts:
+            close()
+            joined.append(finding)
+            continue
+        if finding.score < join.min_score:
+            close()
+            joined.append(replace(finding, type=join.type))
+            continue
+        if group:
+            gap = text[group[-1].end:finding.start]
+            # Only spaces between pieces: a comma or a line break separates two values.
+            apart = finding.start < group[-1].end or any(char not in " \t\u00a0" for char in gap)
+            # Once a given name and a surname are in, a new change of piece opens the next person.
+            complete = len({piece.type for piece in group}) >= 2 and finding.type != group[-1].type
+            if apart or complete:
+                close()
+        group.append(finding)
+    close()
+    return joined
 
 
 def download(spec: ModelSpec) -> None:

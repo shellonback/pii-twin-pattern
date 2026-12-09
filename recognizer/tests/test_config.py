@@ -55,6 +55,10 @@ def test_the_example_file_is_a_valid_configuration():
         ("patterns.0.type", "e-mail", "upper-case"),
         ("language", None, "missing language"),
         ("models", "example/ner", "must be a list"),
+        ("models.0.join", {"parts": ["GIVEN_NAME"], "type": "PERSON"}, "two different types"),
+        ("models.0.join", {"parts": ["GIVEN_NAME", "SURNAME"], "type": "PERSON"}, "not types of the model's labels"),
+        ("models.0.join", {"parts": ["PERSON", "PERSON"], "type": "PERSON"}, "two different types"),
+        ("patterns.0.honorifics", [], "at least one title"),
     ],
 )
 def test_wrong_values_are_refused_with_a_clear_reason(path, value, message):
@@ -117,3 +121,18 @@ def test_a_presidio_pattern_keeps_its_scores_unless_one_is_set():
         {"name": "PhoneRecognizer", "type": "PHONE", "score": 0.75},
     ]}).patterns
     assert (plain.score, raised.score) == (None, 0.75)
+
+
+def test_a_model_can_join_name_pieces():
+    data = changed("models.0.labels", {"B-GIVEN": "GIVEN_NAME", "B-SUR": "SURNAME", "ORG": "COMPANY"})
+    data["models"][0]["join"] = {"parts": ["GIVEN_NAME", "SURNAME"], "type": "PERSON"}
+    join = parse_config(data).models[0].join
+    assert (join.parts, join.type, join.min_score) == (("GIVEN_NAME", "SURNAME"), "PERSON", 0.5)
+
+
+def test_a_titled_name_pattern_takes_no_regex_or_options_and_scores_0_9_by_default():
+    titled = {"name": "TitledName", "type": "PERSON", "honorifics": ["Dr", "Mrs."]}
+    assert parse_config({"language": "en", "patterns": [titled]}).patterns[0].score == 0.9
+    for extra in ({"regex": "x"}, {"options": {}}):
+        with pytest.raises(ConfigError, match="takes no options or regex"):
+            parse_config({"language": "en", "patterns": [{**titled, **extra}]})

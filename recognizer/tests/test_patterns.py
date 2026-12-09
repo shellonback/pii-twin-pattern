@@ -102,3 +102,30 @@ def test_a_score_on_a_presidio_pattern_is_the_least_confidence_of_its_findings()
     # A higher score of the class is kept.
     email = {"name": "EmailRecognizer", "type": "EMAIL", "score": 0.6}
     assert finder(email).find("Write to emma.clarke@example.com")[0].score == 1.0
+
+
+TITLED = {"name": "TitledName", "type": "PERSON", "honorifics": ["Mr", "Mrs", "Miss", "Dr", "dott.ssa", "avv"]}
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Ask Dr. Fischer about it", ["Fischer"]),
+        ("Mrs Emma Clarke called", ["Emma Clarke"]),
+        ("la dott.ssa Ferraris e l'avv. Moretti", ["Ferraris", "Moretti"]),
+        ("DR. FISCHER", ["FISCHER"]),
+        ("I miss Paris", []),
+        ("Ask Dr. about it", []),
+        ("Mr\nFischer", []),
+    ],
+)
+def test_the_capitalised_words_after_a_title_are_a_name(text, names):
+    found = finder(TITLED).find(text)
+    assert [text[f.start:f.end] for f in found] == names
+    assert all((f.type, f.score, f.source) == ("PERSON", 0.9, "recognizer:TitledName") for f in found)
+
+
+def test_titled_names_work_next_to_presidio_patterns():
+    found = finder(TITLED, {"name": "EmailRecognizer", "type": "EMAIL"}).find("Mr Fischer, fischer@example.com")
+    assert sorted(f.type for f in found) == ["EMAIL", "PERSON"]
+    assert finder(TITLED).declared() == {"recognizer:TitledName": ["PERSON"]}

@@ -17,6 +17,10 @@ models:
     window: 512                                        # tokens read at a time
     overlap: 64                                        # tokens repeated between two windows
     # allow_pickle: true                               # only for trusted models without safetensors: pickle files can run code
+    # join:                                            # for models that tag given names and surnames apart:
+    #   parts: [GIVEN_NAME, SURNAME]                   # their types in labels above (e.g. "B-GIVENNAME: GIVEN_NAME")
+    #   type: PERSON                                   # pieces next to each other become one person
+    #   min_score: 0.5                                 # less sure pieces stay apart
     # No label of this model gives street addresses or postcodes: for [ADDRESS], add a model that has
     # an address label and map it to ADDRESS (e.g. "STREET_ADDRESS: ADDRESS").
 
@@ -60,4 +64,12 @@ patterns:
   - name: AnyLink
     type: URL
     regex: '(?:https?://|www\.)[^\s<>"]*[^\s<>".,;:!?)]'
+    score: 0.9
+
+  # A surname after a title is a person even when the model misses it alone ("Dr. Fischer").
+  # Titles are matched as written; with a final dot in any case. Replace them with the project's language
+  # (e.g. "sig", "dott", "dott.ssa", "avv" for Italian).
+  - name: TitledName
+    type: PERSON
+    honorifics: [Mr, Mrs, Ms, Miss, Mx, Dr, Prof, Sir, Dame, Rev]
     score: 0.9
