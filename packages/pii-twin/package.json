@@ -1,6 +1,6 @@
 {
   "name": "@shellonback/pii-twin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Protected twins of texts: only coded text reaches external services",
   "license": "MIT",
   "author": "Shellonback (https://www.shellonback.com)",
