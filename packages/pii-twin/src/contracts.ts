@@ -42,6 +42,8 @@ export interface PairStore {
   delete(id: string): Promise<boolean>;
   /** Most recently made first. */
   list(options?: { limit?: number; offset?: number }): Promise<Pair[]>;
+  /** Ids of the pairs in order, after the given one: to go through them all a few at a time. */
+  ids(options: { after?: string; limit: number }): Promise<string[]>;
   /** All pairs, and those made with the current versions: without decrypting them. */
   count(current: PairVersions): Promise<{ total: number; current: number }>;
 }
@@ -119,6 +121,8 @@ export interface NoteSource {
     cursor: string | undefined,
     limit: number,
   ): Promise<{ notes: Note[]; cursor: string | undefined }>;
+  /** Which of these ids still exist, in one query: pairs of the others are deleted. Without it, each note is read. */
+  existing?(ids: readonly string[]): Promise<string[]>;
 }
 
 /** Registry of the adopting project, read only: names to find and words never masked. Both may change. */

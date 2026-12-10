@@ -150,6 +150,12 @@ export function openVault({ path, key, config, exitRetention = DEFAULT_EXIT_RETE
       const rows = db.prepare("SELECT * FROM pairs ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as PairRow[];
       return rows.map(toPair);
     },
+    async ids({ after, limit }) {
+      const rows = (after === undefined
+        ? db.prepare("SELECT id FROM pairs ORDER BY id LIMIT ?").all(limit)
+        : db.prepare("SELECT id FROM pairs WHERE id > ? ORDER BY id LIMIT ?").all(after, limit)) as { id: string }[];
+      return rows.map((row) => row.id);
+    },
     async count(current) {
       const row = db
         .prepare("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE recognizer_version = ? AND config_version = ?) AS current FROM pairs")
