@@ -61,7 +61,10 @@ export function createProtector({ config, dictionary, recognizer, codes }: Prote
             ? `[[${await codes.codeFor(item.type, item.value, { fromRegistry: item.fromRegistry })}]]`
             : `[${item.type}]`;
         output += text.slice(position, item.start);
-        spans.push({ start: output.length, end: output.length + replacement.length, type: item.type, replacement, score: item.score });
+        spans.push({
+          start: output.length, end: output.length + replacement.length, type: item.type, replacement, score: item.score,
+          sourceStart: item.start, sourceEnd: item.end,
+        });
         output += replacement;
         position = item.end;
         if (item.treatment === "code" && !item.fromRegistry && wordCount(item.value) >= config.rememberMinWords) {

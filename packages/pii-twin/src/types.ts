@@ -53,6 +53,9 @@ export interface MaskedSpan {
   type: EntityType;
   replacement: string;
   score: number;
+  /** Where the value was in the original text; missing in pairs made before 0.2. */
+  sourceStart?: number;
+  sourceEnd?: number;
 }
 
 /** Versions that produced a pair: when one changes, the pair is regenerated. */

@@ -27,7 +27,11 @@ export interface GateOptions {
   instructions?: string;
   logger?: Logger;
   retry?: Partial<GateRetry>;
+  /** What the final check does with values nobody covered before: "cover" them and send (default), or "block" the sending. */
+  finalCheck?: FinalCheck;
 }
+
+export type FinalCheck = "cover" | "block";
 
 export interface GateStatus {
   open: boolean;
@@ -64,6 +68,19 @@ export interface Gate {
   close(): void;
 }
 
+/** The final check found values not protected before: with finalCheck "block" nothing leaves, the gate stays open. */
+export class FinalCheckError extends Error {
+  /** Values found, by type. */
+  readonly checked: Record<string, number>;
+
+  constructor(checked: Record<string, number>) {
+    const total = Object.values(checked).reduce((sum, n) => sum + n, 0);
+    super(`Final check found ${total} values not protected before sending`);
+    this.name = "FinalCheckError";
+    this.checked = checked;
+  }
+}
+
 /** Nothing leaves while the gate is closed. */
 export class GateClosedError extends Error {
   constructor(reason: string, options?: { cause?: unknown }) {
@@ -84,6 +101,8 @@ export function createGate(options: GateOptions): Gate {
   const { twin, codes, exits, provider, config } = options;
   const logger = options.logger ?? console;
   const retry = { ...DEFAULT_RETRY, ...options.retry };
+  const finalCheck = options.finalCheck ?? "cover";
+  if (finalCheck !== "cover" && finalCheck !== "block") throw new RangeError(`Invalid finalCheck: ${String(finalCheck)}`);
   for (const [name, value] of Object.entries(retry)) {
     if (!(Number.isInteger(value) && value > 0)) throw new RangeError(`Invalid ${name}: ${value}`);
   }
@@ -185,9 +204,12 @@ export function createGate(options: GateOptions): Gate {
   }
 
   /** Records a passage that stopped; a failing register is logged, never hidden. */
-  async function failed(stage: ExitStage, error: unknown, prompt?: string): Promise<void> {
+  async function failed(stage: ExitStage, error: unknown, prompt?: string, checked?: Record<string, number>): Promise<void> {
     const reason = error instanceof Error ? error.message : String(error);
-    const entry = { stage, reason, ...(prompt === undefined ? {} : { prompt }), ...(provider.name ? { provider: provider.name } : {}) };
+    const entry = {
+      stage, reason, ...(prompt === undefined ? {} : { prompt }), ...(provider.name ? { provider: provider.name } : {}),
+      ...(checked ? { checked } : {}),
+    };
     await exits.failed(entry).catch((logError: unknown) =>
       logger.error(`Exit register failed: ${logError instanceof Error ? logError.message : String(logError)}`));
   }
@@ -242,6 +264,7 @@ export function createGate(options: GateOptions): Gate {
         throw new GateClosedError(closed.reason);
       }
       let prompt: Protected;
+      let checkedTypes: Record<string, number> = {};
       const issued = new Set<string>();
       try {
         // Not ready yet: one refresh now, so the gate opens at once or closes with the real reason.
@@ -269,10 +292,16 @@ export function createGate(options: GateOptions): Gate {
         const checked = await twin.protect(composed, { mode: "patterns" });
         if (checked.spans.length > 0) logger.warn(`Final check covered ${checked.spans.length} more values before sending`);
         issue(checked.spans, issued);
+        checkedTypes = countTypes(checked.spans);
         prompt = checked.text;
       } catch (error) {
         await failed("protect", error);
         throw await refused(error);
+      }
+      if (finalCheck === "block" && Object.keys(checkedTypes).length > 0) {
+        const error = new FinalCheckError(checkedTypes);
+        await failed("check", error, prompt, checkedTypes);
+        throw error;
       }
 
       let answer: string;
@@ -284,7 +313,7 @@ export function createGate(options: GateOptions): Gate {
       }
       try {
         // Recorded only once the AI service accepted it; the record then checks the answer.
-        const exit = await exits.sent(receipt(prompt, issued));
+        const exit = await exits.sent({ ...receipt(prompt, issued), checked: checkedTypes });
         return { answer: await reveal(answer, exit), prompt, exit };
       } catch (error) {
         throw shut(error);
@@ -312,6 +341,12 @@ export function createGate(options: GateOptions): Gate {
       clearInterval(timer);
     },
   };
+}
+
+function countTypes(spans: readonly MaskedSpan[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const span of spans) counts[span.type] = (counts[span.type] ?? 0) + 1;
+  return counts;
 }
 
 function typeOf(code: string): string {

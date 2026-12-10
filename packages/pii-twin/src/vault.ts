@@ -65,7 +65,7 @@ export function openVault({ path, key, config, exitRetention = DEFAULT_EXIT_RETE
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
-  addColumns(db, "exits", { prompt: "BLOB", labels: "TEXT", provider: "TEXT" });
+  addColumns(db, "exits", { prompt: "BLOB", labels: "TEXT", provider: "TEXT", checked: "TEXT" });
   checkKey(db, keys);
   refreshIdentities(db, keys, config);
 
@@ -198,21 +198,22 @@ export function openVault({ path, key, config, exitRetention = DEFAULT_EXIT_RETE
   };
 
   const exits: ExitLog = {
-    async sent({ prompt, counts, labels, codes: sentCodes, bareCodes, provider }) {
+    async sent({ prompt, counts, labels, codes: sentCodes, bareCodes, provider, checked }) {
       const id = randomUUID();
       db.prepare(
-        `INSERT INTO exits (id, created_at, status, prompt_hash, prompt, counts, labels, codes, bare_codes, provider)
-         VALUES (?, ?, 'success', ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO exits (id, created_at, status, prompt_hash, prompt, counts, labels, codes, bare_codes, provider, checked)
+         VALUES (?, ?, 'success', ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id, now(), fingerprint(keys.fingerprint, "prompt", prompt), encrypt(keys.encrypt, prompt, `exit:${id}`), JSON.stringify(counts),
-        JSON.stringify(labels), JSON.stringify(sentCodes), JSON.stringify(bareCodes), provider ?? null);
+        JSON.stringify(labels), JSON.stringify(sentCodes), JSON.stringify(bareCodes), provider ?? null, checked ? JSON.stringify(checked) : null);
       expire();
       return id;
     },
-    async failed({ stage, reason, prompt, provider }) {
+    async failed({ stage, reason, prompt, provider, checked }) {
       const id = randomUUID();
-      db.prepare("INSERT INTO exits (id, created_at, status, stage, reason, prompt, provider) VALUES (?, ?, 'error', ?, ?, ?, ?)").run(
-        id, now(), stage, reason, prompt === undefined ? null : encrypt(keys.encrypt, prompt, `exit:${id}`), provider ?? null);
+      db.prepare("INSERT INTO exits (id, created_at, status, stage, reason, prompt, provider, checked) VALUES (?, ?, 'error', ?, ?, ?, ?, ?)").run(
+        id, now(), stage, reason, prompt === undefined ? null : encrypt(keys.encrypt, prompt, `exit:${id}`), provider ?? null,
+        checked ? JSON.stringify(checked) : null);
       expire();
       return id;
     },
@@ -308,7 +309,7 @@ type PairRow = {
 };
 
 // The prompt is read only on request: listing the register never decrypts it.
-const EXIT_COLUMNS = "id, created_at, status, prompt_hash, counts, labels, codes, bare_codes, provider, stage, reason";
+const EXIT_COLUMNS = "id, created_at, status, prompt_hash, counts, labels, codes, bare_codes, provider, checked, stage, reason";
 
 type ExitRow = {
   id: string;
@@ -319,6 +320,7 @@ type ExitRow = {
   labels: string | null;
   codes: string | null;
   provider: string | null;
+  checked: string | null;
   bare_codes: string | null;
   stage: ExitStage | null;
   reason: string | null;
@@ -330,6 +332,7 @@ function toExit(row: ExitRow): ExitRecord {
   if (row.counts !== null) record.counts = JSON.parse(row.counts) as Record<string, number>;
   if (row.labels !== null) record.labels = JSON.parse(row.labels) as Record<string, number>;
   if (row.provider !== null) record.provider = row.provider;
+  if (row.checked !== null) record.checked = JSON.parse(row.checked) as Record<string, number>;
   if (row.codes !== null) record.codes = JSON.parse(row.codes) as string[];
   if (row.bare_codes !== null) record.bareCodes = JSON.parse(row.bare_codes) as string[];
   if (row.stage !== null) record.stage = row.stage;

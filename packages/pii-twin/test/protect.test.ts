@@ -287,3 +287,13 @@ test("a name inside an email does not split it: the type that covers it all wins
   const { protector } = setup(findings, { config: { types: { EMAIL: "code" } }, rules: [EMAIL] });
   assert.equal((await protector.protect(text)).text, "Write to [[EMAIL_1]]");
 });
+
+test("each span tells where its value was in the original text", async () => {
+  const text = "Call Emma Clarke, emma@example.com";
+  const { protector } = setup([at(text, "Emma Clarke", "PERSON", 0.95), at(text, "emma@example.com", "EMAIL", 1, EMAIL)]);
+  const result = await protector.protect(text);
+  assert.deepEqual(result.spans.map((s) => [result.text.slice(s.start, s.end), text.slice(s.sourceStart, s.sourceEnd)]), [
+    ["[[PERSON_1]]", "Emma Clarke"],
+    ["[EMAIL]", "emma@example.com"],
+  ]);
+});

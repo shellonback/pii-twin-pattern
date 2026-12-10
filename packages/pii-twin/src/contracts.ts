@@ -62,7 +62,7 @@ export interface FailedNotes {
 }
 
 /** Where a passage through the gate stopped. */
-export type ExitStage = "closed" | "protect" | "provider";
+export type ExitStage = "closed" | "protect" | "check" | "provider";
 
 /** One passage through the gate: numbers, codes and a fingerprint, never values. */
 export interface ExitRecord {
@@ -78,6 +78,8 @@ export interface ExitRecord {
   labels?: Record<EntityType, number>;
   /** Name of the AI service it went to. */
   provider?: string;
+  /** Values the final check covered by type: missed by the pairs and the question, caught before leaving. */
+  checked?: Record<EntityType, number>;
   /** Codes sent in brackets: only these are put back in the answer. */
   codes?: string[];
   /** Codes that count also without brackets: sent, and never plain text in the prompt. */
@@ -96,9 +98,10 @@ export interface ExitLog {
     codes: string[];
     bareCodes: string[];
     provider?: string;
+    checked?: Record<EntityType, number>;
   }): Promise<string>;
   /** Records a passage that stopped before or at the AI service; the prompt when it was ready. */
-  failed(entry: { stage: ExitStage; reason: string; prompt?: string; provider?: string }): Promise<string>;
+  failed(entry: { stage: ExitStage; reason: string; prompt?: string; provider?: string; checked?: Record<EntityType, number> }): Promise<string>;
   get(id: string): Promise<ExitRecord | undefined>;
   /** The protected prompt of a passage, kept encrypted; undefined if none was ready. */
   prompt(id: string): Promise<Protected | undefined>;
