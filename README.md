@@ -25,6 +25,9 @@
 
 Anonymization tools and NER models already exist. What we were missing at Shellonback was a pattern around them: one that decides *when* a document gets protected, keeps references consistent *across* documents, and controls *what* actually reaches the LLM. This repository is that pattern, as we use it, with code you can run.
 
+> [!TIP]
+> **New in 0.2.0.** See the [changes](#-changes).
+
 ## 💡 The idea in one example
 
 Every document gets a **protected twin**, made when the document comes in or changes and saved for later. Only twins are sent out.
@@ -105,7 +108,7 @@ The [full demo](examples/demo/README.md) replaces the stand-in with the referenc
 <sub>Editable version: [`docs/flowchart.drawio`](docs/flowchart.drawio) (diagrams.net or the draw.io extension for VS Code). The chart shows the logic, not every code path: where a twin is missing or its hash does not match, the implementation first makes it again, and leaves the note out or stops the request only if that fails; what the final check finds is covered rather than rejected.</sub>
 
 1. 📥 **Intake.** When a document is new or changed, the dictionary of known names and the recognizer (NER models and patterns) analyze it once. The twin is saved with the hash of the original and the versions that produced it.
-2. 🔄 **Refresh.** When the recognizer's version or the configuration changes, a background job regenerates the old twins; the gate does the same for any twin it reads.
+2. 🔄 **Refresh.** When the recognizer's version or the configuration changes, a background job regenerates the old twins; the gate does the same for any twin it reads. A periodic pass also removes the twins whose document no longer exists.
 3. ❓ **Question.** The project searches its original documents, then hands the gate the ids. The gate takes their twins and protects the question too.
 4. 🔎 **Final check.** The dictionary and the recognizer's patterns go over the whole prompt once more. If protection cannot be completed, nothing goes out.
 5. 📤 **Send.** A single exit accepts only protected text, sends it and records the sending.
@@ -146,12 +149,12 @@ flowchart LR
 | Rule | What the implementation does |
 |---|---|
 | **Hash** | Each twin stores a keyed hash (HMAC-SHA256) of its original. Before a twin is used, the hash of the current document is compared: if it differs, the twin is made again first. |
-| **Versions** | Each twin stores the recognizer's version and a fingerprint of the configuration (thresholds, types, allow list, legal forms). When either changes, a background job regenerates the old twins, and the gate does the same for any twin it reads. |
-| **Final check** | Before sending, the dictionary and the recognizer in patterns-only mode run on the complete prompt, instructions included. Anything they find is covered, and the gate logs how many values that was. It catches names learned after a twin was made; it does not run the NER models again. |
+| **Versions** | Each twin stores the recognizer's version and a fingerprint of the configuration (thresholds, types, allow list, legal forms, phone prefix, release line of the library). When either changes, a background job regenerates the old twins, and the gate does the same for any twin it reads. |
+| **Final check** | Before sending, the dictionary and the recognizer in patterns-only mode run on the complete prompt, instructions included. Anything they find is covered, and the gate logs how many values that was; with `finalCheck: "block"` the gate sends nothing instead, and records what it found. It catches names learned after a twin was made; it does not run the NER models again. |
 | **Fail-closed** | If the question or a twin cannot be protected, nothing is sent. When a service is down (recognizer, project registry, vault) the gate closes for everyone and retries on a timer; when one text fails, only that request fails. Both leave a record. |
 | **Single exit** | `Provider.complete()` accepts only the `Protected` type, which only the library can produce. This is a compile-time guarantee: the project still has to route its LLM calls through the gate. |
 | **Reversal** | Only the codes placed in a prompt by the protection are turned back in its answer. A code typed by a user stays plain text, so nobody can read the code map by asking for codes. |
-| **Register** | Every passage through the gate is recorded with counts by type, the codes sent and a keyed fingerprint of the prompt. Values and prompts are not stored. |
+| **Register** | Every passage through the gate is recorded with counts by type, the codes and labels sent, the provider and the protected prompt, encrypted. Records older than `exitRetention` (24 hours by default) are deleted by themselves. Original values are never stored. |
 
 The code map is encrypted at rest with AES-256-GCM; the key comes from the project's environment and is not stored in the vault. More rules and edge cases are in [`docs/reference.md`](docs/reference.md).
 
@@ -174,7 +177,7 @@ The pattern is the part to keep: twins made at intake, stable codes in an encryp
 | Component | Contract | What this repository ships | Replaceable with |
 |---|---|---|---|
 | Recognizer | `Recognizer` | An HTTP client and a Python service ([`recognizer/`](recognizer)) that combines [Microsoft Presidio](https://github.com/microsoft/presidio) pattern recognizers with Hugging Face token-classification NER models chosen by configuration | Anything that returns spans with a type and a confidence. For Italian texts, for example, a spaCy pipeline such as `it_core_news_lg` could sit behind the same contract; that integration is not included and would need a small adapter |
-| Documents and known names | `NoteSource`, `NameSource` | `createSqlAdapter`: five read-only queries on the project's own tables | Any source with an id, a text and a change date |
+| Documents and known names | `NoteSource`, `NameSource` | `createSqlAdapter`: five read-only queries on the project's own tables, plus an optional one that finds deleted notes in one go | Any source with an id, a text and a change date |
 | Vault | `Vault` | SQLite through `node:sqlite`, one file | Another store that implements the same interfaces |
 | LLM | `Provider` | `createMockProvider` only | Your own client, wrapped in `complete(prompt)` |
 
@@ -213,13 +216,28 @@ The complete version, with the SQL adapter, error handling and key rotation, is 
 | [`docs/reference.md`](docs/reference.md) | Detailed rules, thresholds, test targets, vault security, interfaces, flowchart |
 
 > [!NOTE]
-> **Status.** This is a reference implementation at version 0.1.0, and its API may still change. The library is prepared for npm as [`@shellonback/pii-twin`](packages/pii-twin/README.md); the examples use it from source through the workspace and do not rely on a published npm package or Docker image.
+> **Status.** This is a reference implementation at version 0.2.0, and its API may still change. The library is prepared for npm as [`@shellonback/pii-twin`](packages/pii-twin/README.md); the examples use it from source through the workspace and do not rely on a published npm package or Docker image.
 
 ```bash
 npm run typecheck   # library types
 npm test            # library tests
 npm run quickstart  # the two-document script, with its own checks
 ```
+
+## 📝 Changes
+
+### 0.2.0
+
+- **Rules count as certain.** A value found by a pattern gets its code even when a NER model sees it differently; agreement is measured between models only.
+- **Whole values first.** When findings overlap, the type that covers the whole stretch wins, so an email or an IBAN is never cut by a name inside it.
+- **Clean edges.** Spaces and punctuation at the edges of what a model finds are left out of the value.
+- **Name pieces joined.** For models that tag given names and surnames apart, pieces next to each other become one person (`join` in the recognizer configuration).
+- **Titles.** A capitalised name after a title ("Dr. Walsh", "Mrs Clarke") is found as a person; the list of titles is set in the configuration.
+- **Same value, same code.** Values are compared in one standard form (case, spaces, accents, emoji, separators, phone prefix), so "+1 555 0100" and "555-0100" share a code. At opening, the vault merges the codes of values already stored in different forms. A project can add its own form (`canonical`).
+- **Register.** Each record keeps the protected prompt, encrypted, the labels and the provider; records are deleted after `exitRetention` (24 hours by default).
+- **Final check.** It can block a sending instead of covering (`finalCheck: "block"`), and the register says what it found.
+- **Deleted notes.** A periodic pass (`reconcile`) removes the twins whose document is gone; if no document at all is found, it deletes nothing.
+- **Twins made again.** The release line of the library is part of the configuration fingerprint: after this update, the background job makes every twin again.
 
 ## 🤝 Contributing and reporting
 
