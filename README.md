@@ -236,7 +236,7 @@ npm run quickstart  # the two-document script, with its own checks
 - **Same value, same code.** Values are compared in one standard form (case, spaces, accents, emoji, separators, phone prefix), so "+1 555 0100" and "555-0100" share a code. At opening, the vault merges the codes of values already stored in different forms. A project can add its own form (`canonical`).
 - **Register.** Each record keeps the protected prompt, encrypted, the labels and the provider; records are deleted after `exitRetention` (24 hours by default).
 - **Final check.** It can block a sending instead of covering (`finalCheck: "block"`), and the register says what it found.
-- **Deleted notes.** A periodic pass (`reconcile`) removes the twins whose document is gone; if no document at all is found, it deletes nothing.
+- **Deleted notes.** A periodic pass (`reconcile`) removes the twins whose document is gone; if no document at all is found, it deletes nothing. `createSqlAdapter` can check a whole batch in one query (`existing`).
 - **Twins made again.** The release line of the library is part of the configuration fingerprint: after this update, the background job makes every twin again.
 
 ## 🤝 Contributing and reporting
