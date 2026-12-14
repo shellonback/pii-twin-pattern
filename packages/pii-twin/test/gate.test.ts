@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { defineConfig, type PiiTwinOptions } from "../src/config.ts";
 import type { CodeStore, NoteSource, Provider, Recognizer } from "../src/contracts.ts";
 import { VaultIntegrityError } from "../src/crypto.ts";
-import { createGate, GateClosedError, type GateRetry } from "../src/gate.ts";
+import { createGate, FinalCheckError, GateClosedError, type FinalCheck, type GateOptions, type GateRetry } from "../src/gate.ts";
 import { createMockProvider, MOCK_ANSWER } from "../src/mock.ts";
 import type { Protected } from "../src/protected.ts";
 import { RecognizerError } from "../src/recognizer.ts";
@@ -48,6 +48,7 @@ function fakeRecognizer(pieces: Piece[]) {
 function fakeProvider(answer: (prompt: string) => string = () => "OK") {
   const prompts: Protected[] = [];
   const provider: Provider = {
+    name: "fake-ai",
     async complete(prompt) {
       prompts.push(prompt);
       return answer(prompt);
@@ -74,6 +75,7 @@ async function setup(
     retry?: Partial<GateRetry>;
     codes?: (codes: CodeStore) => CodeStore;
     provider?: Provider;
+    finalCheck?: FinalCheck;
   } = {},
 ) {
   const config = defineConfig(options.config);
@@ -94,6 +96,7 @@ async function setup(
   const gate = createGate({
     twin, codes, exits: vault.exits, provider: options.provider ?? provider.provider, config, logger: log.logger, retry: options.retry ?? {},
     ...(options.instructions ? { instructions: options.instructions } : {}),
+    ...(options.finalCheck ? { finalCheck: options.finalCheck } : {}),
   });
   t.after(() => gate.close());
   await twin.refresh();
@@ -214,13 +217,36 @@ test("a bare code already written in the prompt is plain text", async (t) => {
 });
 
 test("the final check covers known names in the instructions", async (t) => {
-  const { gate, prompts, lines } = await setup(t, {
+  const { gate, prompts, lines, vault } = await setup(t, {
     names: [{ value: "Bluefin Logistics Ltd", type: "COMPANY" }],
     instructions: "You answer for the staff of Bluefin Logistics Ltd.",
   });
-  await gate.ask("Any news?");
+  const { exit } = await gate.ask("Any news?");
   assert.match(prompts[0]!, /^You answer for the staff of \[\[COMPANY_1\]\]\./);
   assert.ok(lines.some((line) => line.includes("Final check covered 1 more values")));
+  assert.deepEqual((await vault.exits.get(exit))?.checked, { COMPANY: 1 });
+});
+
+test("with finalCheck block, a value the final check finds stops the sending, and the gate stays open", async (t) => {
+  const { gate, prompts, vault } = await setup(t, {
+    names: [{ value: "Bluefin Logistics Ltd", type: "COMPANY" }],
+    instructions: "You answer for the staff of Bluefin Logistics Ltd.",
+    finalCheck: "block",
+  });
+  await assert.rejects(gate.ask("Any news?"), (error: unknown) => error instanceof FinalCheckError && error.checked.COMPANY === 1);
+  assert.equal(prompts.length, 0);
+  const [record] = await vault.exits.list({ limit: 1 });
+  assert.deepEqual([record?.status, record?.stage, record?.checked], ["error", "check", { COMPANY: 1 }]);
+  assert.match((await vault.exits.prompt(record!.id)) ?? "", /\[\[COMPANY_1\]\]/);
+  assert.equal(gate.status().open, true);
+});
+
+test("with finalCheck block, a prompt already protected leaves as usual", async (t) => {
+  const { gate, prompts, vault } = await setup(t, { pieces: PEOPLE, notes: { n1: "Emma Clarke called." }, finalCheck: "block" });
+  const { exit } = await gate.ask("Who called?", { notes: ["n1"] });
+  assert.equal(prompts.length, 1);
+  assert.deepEqual((await vault.exits.get(exit))?.checked, {});
+  assert.throws(() => createGate({ ...({} as GateOptions), finalCheck: "warn" as never }), /Invalid finalCheck/);
 });
 
 test("missing notes are skipped", async (t) => {
@@ -331,14 +357,20 @@ test("a successful sending leaves numbers, codes and a fingerprint in the regist
   const record = await vault.exits.get(exit);
   assert.equal(record?.status, "success");
   assert.deepEqual(record?.counts, { PERSON: 1, EMAIL: 1, NAME: 1 });
+  assert.deepEqual(record?.labels, { EMAIL: 1 });
+  assert.equal(record?.provider, "fake-ai");
   assert.deepEqual(record?.codes, ["PERSON_1", "NAME_1"]);
   // PERSON_1 is also plain text in the note: written bare in the answer, it stays as it is.
   assert.deepEqual(record?.bareCodes, ["NAME_1"]);
   assert.match(record!.promptHash!, /^[0-9a-f]{64}$/);
   assert.ok(!/Emma|emma@/.test(JSON.stringify(record)));
+  // The prompt is read on request, protected as it left.
+  const prompt = await vault.exits.prompt(exit);
+  assert.ok(prompt?.includes("[[PERSON_1]]") && prompt.includes("[EMAIL]"));
+  assert.ok(!/Emma|emma@/.test(prompt ?? ""));
 });
 
-test("failures are registered with their stage and reason, and nothing of the prompt", async (t) => {
+test("failures are registered with their stage and reason; the prompt only when it was ready", async (t) => {
   const failing = { fail: false };
   const { gate, vault, control } = await setup(t, {
     pieces: PEOPLE,
@@ -361,6 +393,10 @@ test("failures are registered with their stage and reason, and nothing of the pr
     ["error", "provider", "Service unavailable"],
   ]);
   assert.ok(records.every((r) => r.promptHash === undefined && r.codes === undefined));
+  // Refused by the AI service: the protected prompt stays, to see what was tried.
+  assert.match((await vault.exits.prompt(records[2]!.id)) ?? "", /Question: Did \[\[PERSON_1\]\] call\?/);
+  assert.equal(records[2]!.provider, "fake-ai");
+  assert.equal(await vault.exits.prompt(records[1]!.id), undefined);
 });
 
 test("an answer that arrives later is revealed against the record of its sending", async (t) => {

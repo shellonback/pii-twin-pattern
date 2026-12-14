@@ -1,6 +1,7 @@
 """Presidio pattern recognizers chosen in the configuration."""
 
 import inspect
+import re
 
 import spacy
 from presidio_analyzer import AnalyzerEngine, EntityRecognizer, Pattern, PatternRecognizer, RecognizerRegistry, predefined_recognizers
@@ -63,25 +64,31 @@ class PatternFinder:
         self._types: dict[str, str] = {}
         # A Presidio class can score low what it has in fact checked (a valid phone number with no "call" nearby).
         self._least: dict[str, float] = {}
-        recognizers = [self._build(spec, config.language) for spec in config.patterns]
-        for spec, recognizer in zip(config.patterns, recognizers):
+        presidio = [spec for spec in config.patterns if spec.honorifics is None]
+        self._titled = [TitledName(spec) for spec in config.patterns if spec.honorifics is not None]
+        recognizers = [self._build(spec, config.language) for spec in presidio]
+        for spec, recognizer in zip(presidio, recognizers):
             self._types[recognizer.name] = spec.type
             if spec.regex is None and spec.score is not None:
                 self._least[recognizer.name] = spec.score
-        registry = RecognizerRegistry(recognizers=recognizers, supported_languages=[config.language])
-        self._engine = AnalyzerEngine(
-            registry=registry, nlp_engine=WordSplitter(config.language), supported_languages=[config.language],
-        )
+        self._engine = None
+        if recognizers:
+            registry = RecognizerRegistry(recognizers=recognizers, supported_languages=[config.language])
+            self._engine = AnalyzerEngine(
+                registry=registry, nlp_engine=WordSplitter(config.language), supported_languages=[config.language],
+            )
 
     def declared(self) -> dict[str, list[str]]:
         """Types each pattern can give, by source."""
-        return {f"recognizer:{name}": [kind] for name, kind in self._types.items()}
+        declared = {f"recognizer:{name}": [kind] for name, kind in self._types.items()}
+        declared.update({f"recognizer:{titled.spec.name}": [titled.spec.type] for titled in self._titled})
+        return declared
 
     def find(self, text: str) -> list[Finding]:
-        if not self._types or not text:
+        if not text:
             return []
-        findings = []
-        for result in self._engine.analyze(text, self._language):
+        findings = [finding for titled in self._titled for finding in titled.find(text)]
+        for result in self._engine.analyze(text, self._language) if self._engine else []:
             name = result.recognition_metadata.get("recognizer_name", "")
             kind = self._types.get(name)
             if kind is not None:
@@ -107,3 +114,32 @@ class PatternFinder:
             return cls(**arguments)
         except (TypeError, ValueError) as error:
             raise ConfigError(f"Invalid options for {name}: {error}") from error
+
+
+class TitledName:
+    """The capitalised words after a title ("Dr. Fischer", "Mrs Emma Clarke"): a name even when alone."""
+
+    # Up to three words after the title; only the capitalised ones at the start are kept.
+    _WORDS = re.compile(r"[^\W\d_][\w'’-]*(?:[ \t\u00a0]+[^\W\d_][\w'’-]*){0,2}")
+
+    def __init__(self, spec: PatternSpec):
+        self.spec = spec
+        titles = "|".join(re.escape(title.rstrip(".")) for title in sorted(spec.honorifics or (), key=len, reverse=True))
+        # With a dot any case is a title ("sig.", "Dr."); without one only as written, or "I miss Paris" would match.
+        self._title = re.compile(rf"(?<!\w)(?:(?i:{titles})\.|(?:{titles})(?=\s))[ \t\u00a0]+")
+
+    def find(self, text: str) -> list[Finding]:
+        findings = []
+        for title in self._title.finditer(text):
+            words = self._WORDS.match(text, title.end())
+            if words is None:
+                continue
+            kept = []
+            for word in re.finditer(r"\S+", words.group()):
+                if not word.group()[0].isupper():
+                    break
+                kept.append(word)
+            if kept:
+                start, end = words.start() + kept[0].start(), words.start() + kept[-1].end()
+                findings.append(Finding(start, end, self.spec.type, self.spec.score or 0.9, f"recognizer:{self.spec.name}"))
+        return findings

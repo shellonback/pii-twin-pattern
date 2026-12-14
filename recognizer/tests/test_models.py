@@ -5,8 +5,9 @@ import torch
 from safetensors.torch import load_file
 from transformers import AutoModelForTokenClassification, AutoTokenizer
 
-from pii_twin_recognizer.config import ModelSpec
-from pii_twin_recognizer.models import FILES, PICKLE_FILES, ModelMissing, NerModel, download
+from pii_twin_recognizer.config import JoinSpec, ModelSpec
+from pii_twin_recognizer.findings import Finding
+from pii_twin_recognizer.models import FILES, PICKLE_FILES, ModelMissing, NerModel, download, join_parts
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -143,3 +144,50 @@ def test_a_model_needs_at_least_one_worker(tiny_model_dir):
         NerModel.from_parts(
             spec, AutoModelForTokenClassification.from_pretrained(tiny_model_dir), AutoTokenizer.from_pretrained(tiny_model_dir), workers=0,
         )
+
+
+JOIN = JoinSpec(parts=("GIVEN_NAME", "SURNAME"), type="PERSON")
+
+
+def pieces(text: str, *found: tuple[str, str, float]) -> list[Finding]:
+    """Findings over the first occurrence after the previous one."""
+    result, position = [], 0
+    for piece, kind, score in found:
+        start = text.index(piece, position)
+        position = start + len(piece)
+        result.append(Finding(start, position, kind, score, "recognizer:example/ner"))
+    return result
+
+
+@pytest.mark.parametrize(
+    ("text", "found", "people"),
+    [
+        ("Call Emma Clarke", [("Emma", "GIVEN_NAME", 0.9), ("Clarke", "SURNAME", 0.7)], [("Emma Clarke", 0.8)]),
+        ("Rossi Mario", [("Rossi", "SURNAME", 0.9), ("Mario", "GIVEN_NAME", 0.9)], [("Rossi Mario", 0.9)]),
+        ("Maria Luisa Rossi", [("Maria", "GIVEN_NAME", 0.9), ("Luisa", "GIVEN_NAME", 0.9), ("Rossi", "SURNAME", 0.9)], [("Maria Luisa Rossi", 0.9)]),
+        ("Emma Clarke Liam Fischer", [("Emma", "GIVEN_NAME", 0.9), ("Clarke", "SURNAME", 0.9), ("Liam", "GIVEN_NAME", 0.9), ("Fischer", "SURNAME", 0.9)],
+         [("Emma Clarke", 0.9), ("Liam Fischer", 0.9)]),
+        ("Emma, Clarke", [("Emma", "GIVEN_NAME", 0.9), ("Clarke", "SURNAME", 0.9)], [("Emma", 0.9), ("Clarke", 0.9)]),
+        ("Emma\nClarke", [("Emma", "GIVEN_NAME", 0.9), ("Clarke", "SURNAME", 0.9)], [("Emma", 0.9), ("Clarke", 0.9)]),
+        ("Emma Clarke", [("Emma", "GIVEN_NAME", 0.9), ("Clarke", "SURNAME", 0.3)], [("Emma", 0.9), ("Clarke", 0.3)]),
+    ],
+)
+def test_name_pieces_next_to_each_other_become_one_person(text, found, people):
+    joined = join_parts(text, pieces(text, *found), JOIN)
+    assert [(text[f.start:f.end], round(f.score, 6)) for f in joined] == people
+    assert {f.type for f in joined} == {"PERSON"}
+
+
+def test_other_types_pass_untouched_and_split_a_person():
+    text = "Emma Bluefin Clarke"
+    found = pieces(text, ("Emma", "GIVEN_NAME", 0.9), ("Bluefin", "COMPANY", 0.9), ("Clarke", "SURNAME", 0.9))
+    assert [(text[f.start:f.end], f.type) for f in join_parts(text, found, JOIN)] == [
+        ("Emma", "PERSON"), ("Bluefin", "COMPANY"), ("Clarke", "PERSON"),
+    ]
+
+
+def test_a_joining_model_declares_the_joined_type_instead_of_the_pieces(tiny_model_dir):
+    spec = ModelSpec(name="example/tiny-ner", revision=COMMIT, labels={"PER": "GIVEN_NAME", "ORG": "SURNAME", "LOC": "LOCATION"},
+                     window=8, overlap=3, join=JOIN)
+    model = NerModel.from_parts(spec, AutoModelForTokenClassification.from_pretrained(tiny_model_dir), AutoTokenizer.from_pretrained(tiny_model_dir))
+    assert model.declared() == {"recognizer:example/tiny-ner": ["LOCATION", "PERSON"]}

@@ -105,7 +105,16 @@ function readAnalysis(body: unknown, text: string): Analysis {
     if (!recognizers[source]?.includes(type)) throw invalid("a finding comes from an undeclared source or type");
     return { start: offsets[from]!, end: offsets[to]!, type, score, source: source as Finding["source"] };
   });
-  return { version, recognizers, findings };
+  return { version, recognizers, rules: readRules(body.rules, recognizers), findings };
+}
+
+/** Older recognizers send no rules: every source then counts as a model. */
+function readRules(value: unknown, recognizers: Analysis["recognizers"]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((source) => typeof source === "string" && source in recognizers)) {
+    throw invalid("rules are not declared sources");
+  }
+  return [...value];
 }
 
 function readRecognizers(value: unknown): Analysis["recognizers"] {

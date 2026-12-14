@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configVersion, DEFAULT_CONFIG, defineConfig, treatmentOf } from "../src/config.ts";
+import { configVersion, DEFAULT_CONFIG, defineConfig, releaseLine, treatmentOf } from "../src/config.ts";
 import type { Finding } from "../src/types.ts";
 
 const finding = (type: string, score: number): Finding => ({ start: 0, end: 4, type, score, source: "recognizer:test" });
@@ -78,4 +78,11 @@ test("config version changes with the settings, not with their order", () => {
   assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ thresholds: { remember: 0.9 } })));
   assert.notEqual(configVersion(defineConfig()), configVersion(defineConfig({ legalForms: ["KK"] })));
   assert.match(configVersion(a), /^[0-9a-f]{12}$/);
+});
+
+test("a major or minor release changes the protection logic, a patch does not", () => {
+  assert.equal(releaseLine("0.2.0"), "0.2");
+  assert.equal(releaseLine("0.2.7"), "0.2");
+  assert.equal(releaseLine("1.0.0-beta.1"), "1.0");
+  assert.throws(() => releaseLine("next"), /Not a release version/);
 });

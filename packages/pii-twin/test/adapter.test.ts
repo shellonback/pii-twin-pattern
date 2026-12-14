@@ -9,16 +9,17 @@ const SQL: SqlQueries = {
   changedAfter: "SELECT id, body AS text, changed AS updated_at FROM crm_notes WHERE (changed, id) > (?, ?) ORDER BY changed, id LIMIT ?",
   names: "SELECT name AS value, kind AS type FROM customers",
   allowList: "SELECT word FROM keep_words",
+  existing: "SELECT id FROM crm_notes WHERE id IN (SELECT value FROM json_each(?))",
 };
 
 /** A project database with its own table and column names. */
-function project(idType = "TEXT") {
+function project(idType = "TEXT", sql: SqlQueries = SQL) {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE crm_notes (id ${idType} PRIMARY KEY, body TEXT, changed TEXT);
     CREATE TABLE customers (name TEXT, kind TEXT);
     CREATE TABLE keep_words (word TEXT);`);
   const query = (sql: string, params: readonly unknown[]) => db.prepare(sql).all(...(params as never[])) as SqlRow[];
-  return { db, adapter: createSqlAdapter({ query, sql: SQL }) };
+  return { db, adapter: createSqlAdapter({ query, sql }) };
 }
 
 test("reads a note with the standard fields", async () => {
@@ -103,4 +104,20 @@ test("refuses a cursor it did not write and missing queries", async () => {
   const { adapter } = project();
   await assert.rejects(adapter.notes.changedSince("42", 5), /not written by this adapter/);
   assert.throws(() => createSqlAdapter({ query: () => [], sql: { ...SQL, names: " " } }), /Missing SQL query: names/);
+});
+
+test("tells which notes still exist in one query, with text and integer ids", async () => {
+  for (const idType of ["TEXT", "INTEGER"]) {
+    const { db, adapter } = project(idType);
+    const insert = db.prepare("INSERT INTO crm_notes VALUES (?, ?, ?)");
+    insert.run(idType === "TEXT" ? "1" : 1, "note", "2026-01-01T10:00:00Z");
+    insert.run(idType === "TEXT" ? "10" : 10, "note", "2026-01-01T10:00:00Z");
+    assert.deepEqual((await adapter.notes.existing!(["1", "2", "10"])).sort(), ["1", "10"]);
+  }
+});
+
+test("without the existing query the note source has no existing", () => {
+  const { existing: _, ...rest } = SQL;
+  assert.equal(project("TEXT", rest).adapter.notes.existing, undefined);
+  assert.throws(() => createSqlAdapter({ query: () => [], sql: { ...SQL, existing: " " } }), TypeError);
 });

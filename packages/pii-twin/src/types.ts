@@ -38,6 +38,8 @@ export interface Analysis {
   version: string;
   /** Sources used, with the types each can give: a model that knows a type but missed it disagrees. */
   recognizers: Readonly<Record<string, readonly EntityType[]>>;
+  /** Sources that are rules: a value they find is certain. The others are models, which estimate. */
+  rules?: readonly string[];
   findings: Finding[];
 }
 
@@ -51,6 +53,9 @@ export interface MaskedSpan {
   type: EntityType;
   replacement: string;
   score: number;
+  /** Where the value was in the original text, e.g. to highlight it in the note; missing in pairs made before 0.2. */
+  sourceStart?: number;
+  sourceEnd?: number;
 }
 
 /** Versions that produced a pair: when one changes, the pair is regenerated. */

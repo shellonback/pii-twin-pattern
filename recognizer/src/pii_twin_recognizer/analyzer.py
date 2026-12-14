@@ -41,6 +41,10 @@ class Analyzer:
                 declared.update(model.declared())
         return declared
 
+    def rules(self) -> list[str]:
+        """Pattern sources: a rule that finds a value is certain, it does not estimate like a model."""
+        return sorted(self._patterns.declared())
+
     def analyze(self, text: str, mode: Mode) -> list[Finding]:
         findings = self._patterns.find(text)
         if mode == "full":

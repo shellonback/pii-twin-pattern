@@ -22,6 +22,15 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class JoinSpec:
+    # Pieces of a name the model finds apart ("Emma" + "Clarke"), joined into one value of the type.
+    parts: tuple[str, ...]
+    type: str
+    # Pieces less sure than this stay apart.
+    min_score: float = 0.5
+
+
+@dataclass(frozen=True)
 class ModelSpec:
     name: str
     revision: str
@@ -30,6 +39,7 @@ class ModelSpec:
     overlap: int
     # Pickle weights can run code when loaded: only for trusted models without safetensors.
     allow_pickle: bool = False
+    join: JoinSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,8 @@ class PatternSpec:
     regex: str | None = None
     # For a Presidio class: the least confidence of what it finds (None leaves its own scores).
     score: float | None = None
+    # Titles ("Dr", "Mrs") that make the capitalised words after them a value of the type.
+    honorifics: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -90,7 +102,7 @@ def config_version(config: Config) -> str:
 
 def _model(data: Any, index: int) -> ModelSpec:
     where = f"models[{index}]"
-    item = _mapping(data, where, required={"name", "revision", "labels", "window", "overlap"}, optional={"allow_pickle"})
+    item = _mapping(data, where, required={"name", "revision", "labels", "window", "overlap"}, optional={"allow_pickle", "join"})
     revision = _text(item["revision"], f"{where}.revision")
     if not COMMIT_PATTERN.match(revision):
         raise ConfigError(f"{where}.revision must be a full 40-character commit hash, got {revision!r}")
@@ -101,19 +113,42 @@ def _model(data: Any, index: int) -> ModelSpec:
     overlap = _integer(item["overlap"], f"{where}.overlap", minimum=0)
     if overlap >= window // 2:
         raise ConfigError(f"{where}.overlap must be less than half the window")
+    types = {_text(label, f"{where}.labels"): _type(kind, f"{where}.labels.{label}") for label, kind in labels.items()}
     return ModelSpec(
         name=_text(item["name"], f"{where}.name"),
         revision=revision,
-        labels={_text(label, f"{where}.labels"): _type(kind, f"{where}.labels.{label}") for label, kind in labels.items()},
+        labels=types,
         window=window,
         overlap=overlap,
         allow_pickle=_flag(item.get("allow_pickle", False), f"{where}.allow_pickle"),
+        join=None if "join" not in item else _join(item["join"], f"{where}.join", set(types.values())),
     )
+
+
+def _join(data: Any, where: str, labelled: set[str]) -> JoinSpec:
+    item = _mapping(data, where, required={"parts", "type"}, optional={"min_score"})
+    parts = tuple(_type(part, f"{where}.parts") for part in _list(item["parts"], f"{where}.parts"))
+    if len(set(parts)) < 2:
+        raise ConfigError(f"{where}.parts needs at least two different types")
+    missing = set(parts) - labelled
+    if missing:
+        raise ConfigError(f"{where}.parts are not types of the model's labels: {', '.join(sorted(missing))}")
+    kind = _type(item["type"], f"{where}.type")
+    if kind in parts:
+        raise ConfigError(f"{where}.type must differ from its parts")
+    return JoinSpec(parts=parts, type=kind, min_score=_score(item.get("min_score", 0.5), f"{where}.min_score"))
 
 
 def _pattern(data: Any, index: int) -> PatternSpec:
     where = f"patterns[{index}]"
-    item = _mapping(data, where, required={"name", "type"}, optional={"options", "regex", "score"})
+    item = _mapping(data, where, required={"name", "type"}, optional={"options", "regex", "score", "honorifics"})
+    honorifics = None
+    if "honorifics" in item:
+        if "options" in item or "regex" in item:
+            raise ConfigError(f"{where} has honorifics: it takes no options or regex")
+        honorifics = tuple(_text(title, f"{where}.honorifics") for title in _list(item["honorifics"], f"{where}.honorifics"))
+        if not honorifics:
+            raise ConfigError(f"{where}.honorifics needs at least one title")
     regex = None
     if "regex" in item:
         if "options" in item:
@@ -123,15 +158,17 @@ def _pattern(data: Any, index: int) -> PatternSpec:
             re.compile(regex)
         except re.error as error:
             raise ConfigError(f"{where}.regex is not a valid regular expression: {error}") from error
-    score = item.get("score", None if regex is None else 0.85)
-    if score is not None and (isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 1):
-        raise ConfigError(f"{where}.score must be a number above 0 and up to 1")
+    own = regex is not None or honorifics is not None
+    score = item.get("score", (0.9 if honorifics else 0.85) if own else None)
+    if score is not None:
+        score = _score(score, f"{where}.score")
     return PatternSpec(
         name=_text(item["name"], f"{where}.name"),
         type=_type(item["type"], f"{where}.type"),
         options=dict(_mapping(item.get("options", {}), f"{where}.options")),
         regex=regex,
-        score=None if score is None else float(score),
+        score=score,
+        honorifics=honorifics,
     )
 
 
@@ -171,6 +208,12 @@ def _integer(value: Any, where: str, minimum: int) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise ConfigError(f"{where} must be an integer >= {minimum}")
     return value
+
+
+def _score(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+        raise ConfigError(f"{where} must be a number above 0 and up to 1")
+    return float(value)
 
 
 def _flag(value: Any, where: str) -> bool:

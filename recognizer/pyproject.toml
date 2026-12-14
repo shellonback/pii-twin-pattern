@@ -1,6 +1,6 @@
 [project]
 name = "pii-twin-recognizer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reference recognizer of the PII Twin pattern: NER models and Presidio patterns behind an HTTP API"
 license = "MIT"
 requires-python = ">=3.12,<3.13"

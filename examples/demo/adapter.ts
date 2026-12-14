@@ -26,6 +26,7 @@ export function openProjectAdapter(path: string): ProjectAdapter {
       changedAfter: "SELECT id, text, updated_at FROM notes WHERE (updated_at, id) > (?, ?) ORDER BY updated_at, id LIMIT ?",
       names: "SELECT value, type FROM registry",
       allowList: "SELECT word FROM allow_words",
+      existing: "SELECT id FROM notes WHERE id IN (SELECT value FROM json_each(?))",
     },
   });
 

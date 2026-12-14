@@ -22,6 +22,8 @@ export interface SqlQueries {
   names: string;
   /** Words never masked. No parameters. */
   allowList: string;
+  /** Optional: which of the given notes still exist, giving the column id. Parameters: the ids as one JSON array text. */
+  existing?: string;
 }
 
 export interface SqlAdapterOptions {
@@ -52,9 +54,10 @@ export function createSqlAdapter(options: SqlAdapterOptions): SqlAdapter {
   for (const name of ["note", "firstChanged", "changedAfter", "names", "allowList"] as const) {
     if (typeof sql?.[name] !== "string" || sql[name].trim() === "") throw new TypeError(`Missing SQL query: ${name}`);
   }
+  if (sql.existing !== undefined && (typeof sql.existing !== "string" || sql.existing.trim() === "")) throw new TypeError("Empty SQL query: existing");
 
   async function rows(name: keyof SqlQueries, params: readonly unknown[]): Promise<readonly SqlRow[]> {
-    const result = await query(sql[name], params);
+    const result = await query(sql[name] as string, params);
     if (!Array.isArray(result)) throw new AdapterError(`Query ${name} did not return rows`);
     return result;
   }
@@ -77,6 +80,9 @@ export function createSqlAdapter(options: SqlAdapterOptions): SqlAdapter {
       return { notes: parsed.map((item) => item.note), cursor: next };
     },
   };
+  if (sql.existing) {
+    notes.existing = async (ids) => (await rows("existing", [JSON.stringify(ids)])).map((row, index) => readId(row, `Query existing, row ${index}`));
+  }
 
   const names: NameSource = {
     async names() {
@@ -103,7 +109,7 @@ function text(row: SqlRow, column: string, name: string, index: number): string 
 function readNote(row: SqlRow, name: string, index: number): { note: Note; key: [Key, Key] } {
   const where = `Query ${name}, row ${index}`;
   const id = row.id;
-  if (!(typeof id === "string" && id !== "") && !Number.isSafeInteger(id)) throw new AdapterError(`${where}: id must be a string or an integer`);
+  readId(row, where);
   if (typeof row.text !== "string") throw new AdapterError(`${where}: text must be a string`);
   const updated = row.updated_at;
   let updatedAt: string;
@@ -113,6 +119,12 @@ function readNote(row: SqlRow, name: string, index: number): { note: Note; key: 
   // The cursor keeps id and updated_at as the database gave them, so the next query compares like with like.
   const key: [Key, Key] = [typeof updated === "string" ? updated : updatedAt, id as Key];
   return { note: { id: String(id), text: row.text, updatedAt }, key };
+}
+
+function readId(row: SqlRow, where: string): string {
+  const id = row.id;
+  if (!(typeof id === "string" && id !== "") && !Number.isSafeInteger(id)) throw new AdapterError(`${where}: id must be a string or an integer`);
+  return String(id);
 }
 
 function readCursor(cursor: string): [Key, Key] {

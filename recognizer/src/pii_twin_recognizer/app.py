@@ -57,6 +57,7 @@ def create_app(build: Callable[[], Analyzer], max_chars: int = DEFAULT_MAX_CHARS
         return {
             "version": analyzer.version,
             "recognizers": analyzer.recognizers(request.mode),
+            "rules": analyzer.rules(),
             "findings": [finding.to_json() for finding in findings],
         }
 

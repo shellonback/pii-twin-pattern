@@ -321,3 +321,56 @@ test("start does not wait for the first round", async () => {
   assert.equal((await twin.runJob()).protected, 2);
   await twin.stop();
 });
+
+test("pairs whose note is gone are deleted by the first round, then once per reconcileEvery", async () => {
+  const { twin, vault, notes } = setup({ notes: NOTES, schedule: { batchSize: 1 } });
+  await twin.refresh();
+  await twin.runJob();
+  const before = (await vault.pairs.count({ recognizer: "rec-v1", config: twin.versions()!.config })).total;
+  // Gone without noteDeleted(): a pulled vault or a file removed by hand.
+  notes.remove("n1");
+  assert.equal((await twin.runJob()).deleted, 0, "the default waits a day after the first check");
+  assert.equal(await twin.reconcile(), 1);
+  assert.equal(await vault.pairs.get("n1"), undefined);
+  assert.equal((await vault.pairs.count({ recognizer: "rec-v1", config: twin.versions()!.config })).total, before - 1);
+});
+
+test("the job checks again when reconcileEvery has passed", async () => {
+  const { twin, vault, notes } = setup({ notes: NOTES, schedule: { reconcileEvery: 1 } });
+  await twin.refresh();
+  await twin.runJob();
+  notes.remove("n2");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await twin.runJob()).deleted, 1);
+  assert.equal(await vault.pairs.get("n2"), undefined);
+});
+
+test("reconcile asks the project once per batch when it can tell which notes exist", async () => {
+  const { twin, vault, notes } = setup({ notes: NOTES, schedule: { batchSize: 50 } });
+  await twin.refresh();
+  await twin.runJob();
+  const asked: string[][] = [];
+  let reads = 0;
+  const get = notes.source.get;
+  notes.source.get = async (id) => (reads++, get(id));
+  notes.source.existing = async (ids) => {
+    asked.push([...ids]);
+    return ids.filter((id) => id !== "n1");
+  };
+  assert.equal(await twin.reconcile(), 1);
+  assert.equal(asked.length, 1);
+  assert.equal(reads, 0);
+  assert.equal(await vault.pairs.get("n1"), undefined);
+});
+
+test("reconcile deletes nothing when a whole batch of notes seems gone", async () => {
+  const { twin, vault, notes, lines } = setup({ notes: NOTES });
+  await twin.refresh();
+  await twin.runJob();
+  // A wrong query that finds nothing: the pairs stay.
+  notes.source.existing = async () => [];
+  assert.equal(await twin.reconcile(), 0);
+  assert.ok(await vault.pairs.get("n1"));
+  assert.ok(await vault.pairs.get("n2"));
+  assert.ok(lines.some((line) => line.includes("Reconcile stopped: none of 2 notes found")));
+});

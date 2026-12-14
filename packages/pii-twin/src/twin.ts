@@ -18,10 +18,12 @@ export interface Schedule {
   jobEvery: number;
   refreshEvery: number;
   batchSize: number;
+  /** Milliseconds between two checks for pairs whose note is gone; the first job round after start always checks. */
+  reconcileEvery: number;
 }
 
 // Each round empties the queue one note at a time; the batch only limits notes held in memory.
-export const DEFAULT_SCHEDULE: Schedule = { jobEvery: 15 * 60_000, refreshEvery: 60 * 60_000, batchSize: 50 };
+export const DEFAULT_SCHEDULE: Schedule = { jobEvery: 15 * 60_000, refreshEvery: 60 * 60_000, batchSize: 50, reconcileEvery: 24 * 60 * 60_000 };
 
 export interface TwinOptions {
   config: PiiTwinConfig;
@@ -56,6 +58,8 @@ export interface Twin {
   pair(id: string): Promise<Pair | undefined>;
   /** Call it when the project deletes a note. */
   noteDeleted(id: string): Promise<void>;
+  /** Deletes the pairs whose note no longer exists (regenerated notes, a pulled vault, files removed by hand); returns how many. */
+  reconcile(): Promise<number>;
   /** Protects a text with the current settings; names found with full agreement are remembered. */
   protect(text: string, options?: { mode?: AnalyzeMode; timeout?: number }): Promise<Protection>;
   /** True once the first refresh succeeded. */
@@ -87,6 +91,8 @@ export function createTwin(options: TwinOptions): Twin {
   let jobTimer: NodeJS.Timeout | undefined;
   let refreshTimer: NodeJS.Timeout | undefined;
   let started = false;
+  // Undefined until the first round: notes deleted while the service was stopped are found at once.
+  let reconciledAt: number | undefined;
   // Set by stop(): a round in progress ends after the note it is working on.
   let stopping = false;
 
@@ -247,7 +253,43 @@ export function createTwin(options: TwinOptions): Twin {
         }
       }
     }
+
+    if (!stopping && (reconciledAt === undefined || Date.now() - reconciledAt >= schedule.reconcileEvery)) {
+      report.deleted += await reconcile();
+    }
     return report;
+  }
+
+  /** Goes through the pairs a batch at a time and deletes those whose note is gone. */
+  async function reconcile(): Promise<number> {
+    const gone: string[] = [];
+    let found = 0;
+    let after: string | undefined;
+    for (;;) {
+      const ids = await vault.pairs.ids(after === undefined ? { limit: schedule.batchSize } : { after, limit: schedule.batchSize });
+      if (ids.length === 0) break;
+      const alive = notes.existing
+        ? new Set(await notes.existing(ids))
+        : new Set((await Promise.all(ids.map(async (id) => ((await notes.get(id)) ? id : undefined)))).filter((id) => id !== undefined));
+      for (const id of ids) {
+        if (alive.has(id)) found++;
+        else gone.push(id);
+      }
+      after = ids.at(-1);
+      if (ids.length < schedule.batchSize || stopping) break;
+    }
+    reconciledAt = Date.now();
+    // No note found at all is more likely a wrong query than an emptied project: nothing is deleted.
+    if (found === 0 && gone.length > 0) {
+      logger.warn(`Reconcile stopped: none of ${gone.length} notes found in the project, check the notes source`);
+      return 0;
+    }
+    let deleted = 0;
+    for (const id of gone) {
+      await vault.failed.remove(id);
+      if (await vault.pairs.delete(id)) deleted++;
+    }
+    return deleted;
   }
 
   function runJob(): Promise<JobReport> {
@@ -309,6 +351,8 @@ export function createTwin(options: TwinOptions): Twin {
       await vault.failed.remove(id);
       await vault.pairs.delete(id);
     },
+
+    reconcile,
 
     async protect(text, { mode = "full", timeout } = {}) {
       return protectWith(current(), text, mode, timeout);

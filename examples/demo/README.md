@@ -121,7 +121,7 @@ When a note is deleted, the project calls `twin.noteDeleted(id)`. The twin prote
 
 `gate.ask` throws `GateClosedError` when a service is down and nothing can leave; any other error means that only that question failed. Both leave a record in the register.
 
-To change the vault key, stop the service and run `rotateVaultKey({ path, key, newKey, config })`: codes keep their numbers and values, and the job makes every pair again. `vault.exits.prune(before)` deletes the old records of the register.
+To change the vault key, stop the service and run `rotateVaultKey({ path, key, newKey, config })`: codes keep their numbers and values, and the job makes every pair again. Records of the register older than `exitRetention` (24 hours by default) are deleted by themselves; `vault.exits.prune(before)` deletes them earlier.
 
 Other languages reach the sidecar over HTTP, which returns the answer and the protected prompt. `clients/ask.py` shows the call from Python:
 

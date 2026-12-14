@@ -42,6 +42,10 @@ export interface PairStore {
   delete(id: string): Promise<boolean>;
   /** Most recently made first. */
   list(options?: { limit?: number; offset?: number }): Promise<Pair[]>;
+  /** Ids of the pairs in order, after the given one: to go through them all a few at a time. */
+  ids(options: { after?: string; limit: number }): Promise<string[]>;
+  /** All pairs, and those made with the current versions: without decrypting them. */
+  count(current: PairVersions): Promise<{ total: number; current: number }>;
 }
 
 /** Where the job stopped reading the notes, kept across restarts. */
@@ -60,7 +64,7 @@ export interface FailedNotes {
 }
 
 /** Where a passage through the gate stopped. */
-export type ExitStage = "closed" | "protect" | "provider";
+export type ExitStage = "closed" | "protect" | "check" | "provider";
 
 /** One passage through the gate: numbers, codes and a fingerprint, never values. */
 export interface ExitRecord {
@@ -72,6 +76,12 @@ export interface ExitRecord {
   promptHash?: string;
   /** Codes and labels sent, by type. */
   counts?: Record<EntityType, number>;
+  /** Labels alone, by type: the rest of counts are codes. */
+  labels?: Record<EntityType, number>;
+  /** Name of the AI service it went to. */
+  provider?: string;
+  /** Values the final check covered by type: missed by the pairs and the question, caught before leaving. */
+  checked?: Record<EntityType, number>;
   /** Codes sent in brackets: only these are put back in the answer. */
   codes?: string[];
   /** Codes that count also without brackets: sent, and never plain text in the prompt. */
@@ -83,10 +93,20 @@ export interface ExitRecord {
 /** Register of what left through the gate, kept in the vault. */
 export interface ExitLog {
   /** Records a prompt the AI service accepted; returns the record id. */
-  sent(entry: { prompt: string; counts: Record<EntityType, number>; codes: string[]; bareCodes: string[] }): Promise<string>;
-  /** Records a passage that stopped before or at the AI service. */
-  failed(entry: { stage: ExitStage; reason: string }): Promise<string>;
+  sent(entry: {
+    prompt: string;
+    counts: Record<EntityType, number>;
+    labels: Record<EntityType, number>;
+    codes: string[];
+    bareCodes: string[];
+    provider?: string;
+    checked?: Record<EntityType, number>;
+  }): Promise<string>;
+  /** Records a passage that stopped before or at the AI service; the prompt when it was ready. */
+  failed(entry: { stage: ExitStage; reason: string; prompt?: string; provider?: string; checked?: Record<EntityType, number> }): Promise<string>;
   get(id: string): Promise<ExitRecord | undefined>;
+  /** The protected prompt of a passage, kept encrypted; undefined if none was ready. */
+  prompt(id: string): Promise<Protected | undefined>;
   /** Most recent first. */
   list(options?: { limit?: number; offset?: number }): Promise<ExitRecord[]>;
   /** Deletes the records older than the ISO 8601 timestamp; their answers can no longer be revealed. Returns how many. */
@@ -101,6 +121,8 @@ export interface NoteSource {
     cursor: string | undefined,
     limit: number,
   ): Promise<{ notes: Note[]; cursor: string | undefined }>;
+  /** Which of these ids still exist, in one query: pairs of the others are deleted. Without it, each note is read. */
+  existing?(ids: readonly string[]): Promise<string[]>;
 }
 
 /** Registry of the adopting project, read only: names to find and words never masked. Both may change. */
@@ -119,5 +141,7 @@ export interface RememberedNames {
 
 /** External AI service: accepts only protected text. */
 export interface Provider {
+  /** Shown in the exit register, e.g. "claude" or "mock". */
+  name?: string;
   complete(prompt: Protected): Promise<string>;
 }
